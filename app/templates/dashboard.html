@@ -124,7 +124,7 @@
                     </div>
                     <p class="monitor-source-copy">Choose a folder on this computer. Keep this page open while it is being watched.</p>
                     <div class="monitor-source-actions">
-                        <button class="btn-brand" type="button" @click="chooseFolder" :disabled="folderBusy || folderWatching"><i class="bi bi-folder2-open me-2"></i>Choose folder</button>
+                        <button class="btn-brand" type="button" @click="chooseFolder" :disabled="folderBusy || folderWatching"><i class="me-2" :class="folderWatching ? 'bi bi-check2-circle' : 'bi bi-folder2-open'"></i><span x-text="folderWatching ? 'Folder selected' : 'Choose folder'"></span></button>
                         <button class="btn-outline-custom" type="button" @click="stopFolderWatch" :disabled="!folderWatching"><i class="bi bi-stop-fill me-2"></i>Stop</button>
                     </div>
                     <div class="monitor-source-feedback">
@@ -704,6 +704,11 @@
                 this.folderTimer = null;
                 this.folderWatching = false;
                 this.folderHandle = null;
+                this.folderName = '';
+                this.folderMessage = '';
+                this.folderFileCount = 0;
+                this.folderId = '';
+                this.folderQuarantineRecords = [];
                 this.folderSnapshot = new Map();
             },
             async scanFolder(root) {
