@@ -3,6 +3,7 @@ import hashlib
 from html import escape as html_escape
 import json
 import os
+import re
 import smtplib
 import ssl
 import stat
@@ -104,15 +105,22 @@ def _format_alert_email(alert, result, app_name: str) -> tuple[str, str]:
         if len(affected) > 50:
             lines.append(f"...and {len(affected) - 50} more files; see the dashboard.")
 
+    lines.append(f"Alert ID: {alert.id}")
+    if model_version != "browser-folder-burst-v1" and not model_version.endswith("-test-v1"):
+        lines.extend([
+            f"Files moved to quarantine: {files_moved}",
+            f"Files skipped by safeguards: {sum(str(item.get('status', '')).startswith(('excluded_', 'skipped_')) for item in result.get('files', []))}",
+            f"Quarantine status: {_quarantine_status_label(result.get('quarantine', 'not available'))}",
+        ])
     lines.extend([
-        f"Alert ID: {alert.id}",
-        f"Files moved to quarantine: {files_moved}",
-        f"Files skipped by safeguards: {sum(str(item.get('status', '')).startswith(('excluded_', 'skipped_')) for item in result.get('files', []))}",
-        f"Quarantine status: {_quarantine_status_label(result.get('quarantine', 'not available'))}",
         "SMTP acceptance does not confirm inbox delivery." if result.get("notifications", {}).get("email") == "accepted_by_smtp" else None,
         "Review this alert and its CSV report in the RansomShield dashboard.",
     ])
-    if not files_moved:
+    if model_version == "browser-folder-burst-v1":
+        lines.append("Check the selected folder's local quarantine history for moves or restores.")
+    elif model_version.endswith("-test-v1"):
+        lines.append("See Test activity for the final exercise result.")
+    elif not files_moved:
         lines.append("No files were moved to quarantine.")
 
     if "suspicious_windows" in trace:
@@ -120,7 +128,8 @@ def _format_alert_email(alert, result, app_name: str) -> tuple[str, str]:
     elif model_version.startswith(("rolling-file-burst", "browser-folder-burst", "endpoint-agent-burst")):
         subject = f"{app_name}: file activity burst for review (alert #{alert.id})"
     else:
-        subject = f"{app_name}: activity alert for review (alert #{alert.id})"
+        subject = (f"{app_name}: {alert.title} (alert #{alert.id})"
+                   if model_version.endswith("-test-v1") else f"{app_name}: activity alert for review (alert #{alert.id})")
     return subject, "\n".join(line for line in lines if line)
 
 
@@ -177,12 +186,17 @@ def _format_alert_email_html(alert, result, app_name: str) -> str:
         ])
         note = "Review this alert in the RansomShield dashboard."
     affected = trace.get("affected_files") or []
-    rows.extend([
-        ("Files quarantined", moved),
-        ("Quarantine failures", failed),
-        ("Files skipped by safeguards", skipped),
-        ("Quarantine status", _quarantine_status_label(result.get("quarantine", "not available"))),
-    ])
+    if model_version == "browser-folder-burst-v1":
+        note += " Review the local quarantine history in Monitor files for moves and restores."
+    elif model_version.endswith("-test-v1"):
+        note = "This is a controlled exercise. Check Test activity for the final result."
+    else:
+        rows.extend([
+            ("Files quarantined", moved),
+            ("Quarantine failures", failed),
+            ("Files skipped by safeguards", skipped),
+            ("Quarantine status", _quarantine_status_label(result.get("quarantine", "not available"))),
+        ])
     table_rows = "".join(
         "<tr>"
         f"<th scope=\"row\" style=\"text-align:left;padding:10px;border:1px solid #d9e2dc;background:#f3f7f4;width:34%\">{html_escape(str(label))}</th>"
@@ -281,7 +295,28 @@ def retry_alert_email(app, alert, action) -> bool:
     return notifications["email"] == "accepted_by_smtp"
 
 
-def respond(app, alert, root, affected, quarantine_allowed=True):
+def safe_subfolder(root, name):
+    """Only a named child of a server-controlled root may be selected."""
+    root = Path(root).resolve()
+    if name == "":
+        return root
+    if (not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9 _-]{0,59}", name)
+            or name != name.strip() or Path(name).is_reserved() or name.isdecimal()):
+        raise ValueError("Choose a folder name with letters, numbers, spaces, underscores or hyphens.")
+    folder = root / name
+    if folder.exists() and not folder.is_dir():
+        raise ValueError("A file already occupies that folder name.")
+    if folder.is_symlink() or folder.resolve() != folder:
+        raise ValueError("Folder links are not allowed.")
+    return folder
+
+
+def quarantine_destination(app):
+    service = app.extensions.get("monitoring_service")
+    return safe_subfolder(app.config["QUARANTINE_PATH"], service.policy.get("quarantine_folder", "") if service else "")
+
+
+def respond(app, alert, root, affected, quarantine_allowed=True, notify=True):
     existing = ResponseAction.query.filter_by(alert_id=alert.id).first()
     if existing:
         return existing
@@ -301,7 +336,7 @@ def respond(app, alert, root, affected, quarantine_allowed=True):
         raise ValueError("Quarantine and monitored directories must be separate")
     dry_run = app.config.get("QUARANTINE_MODE") == "dry-run"
     if app.config["AUTO_QUARANTINE"] and quarantine_allowed:
-        destination = quarantine / str(alert.id)
+        destination = quarantine_destination(app) / str(alert.id)
         if not dry_run:
             destination.mkdir(parents=True, exist_ok=True)
             if destination.resolve() != destination:
@@ -320,7 +355,15 @@ def respond(app, alert, root, affected, quarantine_allowed=True):
                 if relative.is_absolute() or ".." in relative.parts:
                     raise ValueError("Unsafe relative path")
                 source = root / relative
-                resolved = source.resolve(strict=True)
+                try:
+                    resolved = source.resolve(strict=True)
+                except FileNotFoundError:
+                    if alert.model_version != "rolling-file-burst-v1":
+                        raise
+                    # A live writer can delete a file between scanning and response.
+                    record.update(status="skipped_missing", reason="File no longer present at quarantine time")
+                    result["files"].append(record)
+                    continue
                 if root not in resolved.parents:
                     raise ValueError("Path escapes monitored directory")
                 for part in (source, *source.parents):
@@ -399,6 +442,9 @@ def respond(app, alert, root, affected, quarantine_allowed=True):
     config = app.config
     email_recipient = _email_recipient(alert, config)
     for channel in ("webhook", "email"):
+        if not notify:
+            result["notifications"][channel] = "suppressed"
+            continue
         enabled = bool(config["RESPONSE_WEBHOOK_URL"] if channel == "webhook" else email_recipient)
         if not enabled:
             result["notifications"][channel] = "disabled"
@@ -436,14 +482,14 @@ def respond(app, alert, root, affected, quarantine_allowed=True):
     return action
 
 
-def quarantine_alert_file(app, alert, monitored_root: Path, relative_name: str) -> QuarantineItem:
+def quarantine_alert_file(app, alert, monitored_root: Path, relative_name: str, *, sample=False) -> QuarantineItem:
     """Manually move one alert-listed server-folder file into quarantine.
 
     This is deliberately separate from the automatic response path: the live
     burst rule does not determine why files changed, so a person must select each file.
     Browser-folder alerts are metadata-only and are not eligible.
     """
-    if alert.model_version != "rolling-file-burst-v1":
+    if alert.model_version != ("server-test-v1" if sample else "rolling-file-burst-v1"):
         raise ValueError("Manual quarantine is available only for server-folder alerts.")
 
     normalized_name = str(relative_name).replace("\\", "/")
@@ -499,7 +545,7 @@ def quarantine_alert_file(app, alert, monitored_root: Path, relative_name: str) 
            for item in file_results):
         raise ValueError("This file is already quarantined for this alert.")
 
-    target = quarantine / str(alert.id) / relative
+    target = quarantine_destination(app) / str(alert.id) / relative
     target.parent.mkdir(parents=True, exist_ok=True)
     if target.parent.resolve() != target.parent:
         raise ValueError("Quarantine destination must not contain links.")
@@ -537,7 +583,7 @@ def quarantine_alert_file(app, alert, monitored_root: Path, relative_name: str) 
     return item
 
 
-def restore_quarantine(app, item: QuarantineItem, monitored_root: Path) -> QuarantineItem:
+def restore_quarantine(app, item: QuarantineItem, monitored_root: Path, folder="") -> QuarantineItem:
     """Move one quarantined file back, verifying identity and destination first.
 
     Raises ValueError with a specific reason when any check fails, leaving both
@@ -547,7 +593,9 @@ def restore_quarantine(app, item: QuarantineItem, monitored_root: Path) -> Quara
         raise ValueError("This file has already been restored")
     quarantine = Path(app.config["QUARANTINE_PATH"]).resolve()
     root = Path(monitored_root).resolve()
-    source = Path(item.quarantine_path).resolve()
+    source = Path(item.quarantine_path)
+    if source.resolve() != source:
+        raise ValueError("Quarantine path must not contain links")
     if quarantine not in source.parents:
         raise ValueError("Quarantined file is outside the quarantine directory")
     info = source.lstat()
@@ -560,7 +608,9 @@ def restore_quarantine(app, item: QuarantineItem, monitored_root: Path) -> Quara
     relative = Path(item.original_path)
     if relative.is_absolute() or ".." in relative.parts:
         raise ValueError("Recorded original path is unsafe")
-    destination = (root / relative).resolve()
+    destination = safe_subfolder(root, folder) / (relative.name if folder else relative)
+    if destination.resolve() != destination or destination.is_symlink():
+        raise ValueError("Restore path must not contain links")
     if root not in destination.parents:
         raise ValueError("Original path is outside the monitored directory")
     if destination.exists():

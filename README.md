@@ -24,6 +24,14 @@ Open the new `.env` file. Paste the generated value after `SECRET_KEY=`. For a b
 
 The terminal prints the local URL and port when the server starts (normally <http://127.0.0.1:5000>). Open that address, create an account, and sign in. Keep the terminal open while using the app; press **Ctrl+C** in that terminal to stop it. In PowerShell, enter the run command on one line with no backslash at the end. Never commit or share `.env`.
 
+## Test a folder without a script
+
+1. Open **Monitor files**. Choose a disposable folder in Chrome or Edge, or press **Start monitoring** on the server card. Use a different folder for each source.
+2. Select **Test activity** on that card. Choose **Complete**, then **Start test**.
+3. Check the results, download the CSV and click **Clean up** before closing the page.
+
+See [the user guide](docs/USER_GUIDE.md#test-activity) for the individual actions, email behavior and quarantine settings.
+
 ## Optional services
 
 - **Firebase Authentication:** follow [docs/FIREBASE_SETUP_WALKTHROUGH.md](docs/FIREBASE_SETUP_WALKTHROUGH.md). Keep `AUTH_PROVIDER=local` until the Firebase web settings and private Admin credentials are configured. Never commit or share the service-account JSON.

@@ -1,0 +1,64 @@
+<section id="panel-test" role="tabpanel" aria-labelledby="tab-test" x-show="activeTab === 'test'" x-cloak>
+    <form class="panel p-4 mb-4" @submit.prevent="startTests()">
+        <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-2">
+            <h2 class="h4 mb-0">Test activity</h2>
+            <span class="state-badge" :class="testBusy && 'running'" x-text="stopping ? 'Stopping' : paused ? 'Paused' : testBusy ? 'Running' : 'Ready'"></span>
+        </div>
+        <p class="small muted">Use a dedicated test folder watched by one monitor only. Each step checks real file changes against saved limits in a separate window. Test alerts can send one notification per minute. Successful test alerts appear under Resolved.</p>
+        <fieldset :disabled="testBusy" class="row g-3">
+            <label class="col-12 col-md-4 policy-field">Target
+                <select class="form-select" x-model="exercise.target">
+                    <option value="browser">Selected folder</option><option value="server">Server folder</option>
+                </select>
+            </label>
+            <label class="col-6 col-md-4 policy-field">Action
+                <select class="form-select" x-model="exercise.action">
+                    <template x-for="action in scenarios" :key="action">
+                        <option :value="action" x-text="action === 'complete' ? 'Complete · all 11 steps' : action[0].toUpperCase() + action.slice(1)"></option>
+                    </template>
+                </select>
+            </label>
+            <label class="col-6 col-md-4 policy-field">Mode
+                <select class="form-select" x-model="exercise.mode">
+                    <option value="automatic">Automatic</option><option value="manual">Manual · next step</option>
+                </select>
+            </label>
+            <label class="col-4 policy-field">Files
+                <input type="number" class="form-control" required min="1" max="500" x-model.number="exercise.count" :disabled="['alert','quarantine'].includes(exercise.action)">
+            </label>
+            <label class="col-4 policy-field">Interval (s)
+                <input type="number" class="form-control" required min="1" max="60" x-model.number="exercise.interval" :disabled="exercise.mode === 'manual'">
+            </label>
+            <label class="col-4 policy-field">Repeats
+                <input type="number" class="form-control" required min="1" max="100" x-model.number="exercise.repeats">
+            </label>
+        </fieldset>
+        <p class="small mt-3 mb-2 text-break"><strong>Folder · </strong><span x-text="exercise.target === 'browser' ? (folderName || 'Choose a folder in Monitor files') : status.running ? status.target : 'Start server monitoring in Monitor files'"></span></p>
+        <p class="small muted">Normal creates files only. Mixed uses at least three files. Alert and Quarantine use the saved limit, up to 500 edits. Quarantine moves and restores one sample even in manual mode. Pause and stop take effect between steps. Clean up the last samples before closing this page.</p>
+        <div class="monitor-source-actions">
+            <button class="btn-brand" type="submit" :disabled="testBusy || folderBusy || autoBusy || (exercise.target === 'browser' ? !folderWatching : !status.running)">Start test</button>
+            <button class="btn-outline-custom" type="button" @click="paused = !paused" :disabled="!testBusy || stopping" x-text="paused ? (exercise.mode === 'manual' ? 'Next step' : 'Resume') : 'Pause'"></button>
+            <button class="btn-outline-custom" type="button" @click="stopping = true" :disabled="!testBusy || stopping">Stop test</button>
+            <button class="btn-outline-custom" type="button" @click="cleanupTests()" :disabled="testBusy || !pendingSamples.length">Clean up</button>
+            <button class="btn-outline-custom" type="button" @click="setActiveTab('monitor')">Monitor files</button>
+        </div>
+        <p role="status" class="small mt-3 mb-0" x-text="testMessage" x-show="testMessage"></p>
+        <p class="small muted text-break mb-0" x-show="pendingSamples.length">Sample folder · <span x-text="pendingSamples[0]?.plan.folder"></span></p>
+    </form>
+    <div class="panel p-4">
+        <div class="d-flex justify-content-between gap-2 flex-wrap align-items-center">
+            <h3 class="h5 mb-0">Test results</h3>
+            <button type="button" class="btn-outline-custom" :disabled="!testRows.length" @click="downloadTests()">Download CSV</button>
+        </div>
+        <p class="small muted mt-2">Moves and renames count as a deletion and a creation. SMTP acceptance does not confirm inbox delivery.</p>
+        <div class="table-responsive">
+            <table class="table small align-middle mb-0" style="--bs-table-bg:transparent;--bs-table-color:var(--text);--bs-table-border-color:var(--line)">
+                <thead><tr><th>Step</th><th>Action</th><th>Created</th><th>Modified</th><th>Deleted</th><th>Expected alert</th><th>Alert</th><th>Email</th><th>Moved</th><th>Restored</th><th>Seconds</th><th>Result</th></tr></thead>
+                <tbody><template x-for="(row,index) in testRows" :key="index">
+                    <tr><td x-text="row.step"></td><td x-text="row.action"></td><td x-text="row.created"></td><td x-text="row.modified"></td><td x-text="row.deleted"></td><td x-text="row.expected == null ? '—' : row.expected ? 'Yes' : 'No'"></td><td x-text="row.alert ? '#' + row.alert : '—'"></td><td x-text="row.email?.replaceAll('_',' ')"></td><td x-text="row.moved"></td><td x-text="row.restored"></td><td x-text="row.seconds"></td><td><strong :class="row.result === 'Fail' && 'text-danger'" x-text="row.result"></strong></td></tr>
+                </template></tbody>
+            </table>
+        </div>
+        <p class="small muted mb-0 mt-3" x-show="!testRows.length">Start a test to see observed changes here.</p>
+    </div>
+</section>

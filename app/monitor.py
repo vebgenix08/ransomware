@@ -116,6 +116,7 @@ class MonitoringService:
         self._thread: Optional[Thread] = None
         self._stop_event = Event()
         self._lock = Lock()
+        self._sample_paths = {}
         self._snapshot: Dict[str, FileState] = {}
         self._suppressed_delete_paths: Dict[str, float] = {}
         self._queue: Queue = Queue(maxsize=QUEUE_LIMIT)
@@ -144,6 +145,7 @@ class MonitoringService:
             "modify_threshold": MODIFY_ALERT_THRESHOLD,
             "mixed_threshold": MIXED_ALERT_THRESHOLD,
             "mixed_destructive_minimum": MIN_DESTRUCTIVE_CHANGES,
+            "quarantine_folder": "",
             "auto_quarantine": False,
             "auto_quarantine_max_files": 20,
             "auto_quarantine_excluded_extensions": [],
@@ -166,6 +168,10 @@ class MonitoringService:
         )
         if self.runtime_settings_path and not self.runtime_settings_path.is_absolute():
             self.runtime_settings_path = project_root / self.runtime_settings_path
+        quarantine_root = Path(app.config["QUARANTINE_PATH"]).expanduser()
+        if not quarantine_root.is_absolute():
+            quarantine_root = project_root / quarantine_root
+        app.config["QUARANTINE_PATH"] = str(quarantine_root)
         configured_target.mkdir(parents=True, exist_ok=True)
         self.target_path = self.validate_configured_target(configured_target)
         app.config["MONITOR_TARGET_PATH"] = str(self.target_path)
@@ -236,11 +242,14 @@ class MonitoringService:
             "modify_threshold": bounded_int("modify_threshold", 1, 5000),
             "mixed_threshold": bounded_int("mixed_threshold", 1, 5000),
             "mixed_destructive_minimum": bounded_int("mixed_destructive_minimum", 1, 5000),
+            "quarantine_folder": value.get("quarantine_folder", defaults["quarantine_folder"]),
             "auto_quarantine": value.get("auto_quarantine"),
             "auto_quarantine_max_files": bounded_int("auto_quarantine_max_files", 1, 100),
             "auto_quarantine_excluded_extensions": value.get("auto_quarantine_excluded_extensions", defaults["auto_quarantine_excluded_extensions"]),
             "auto_quarantine_excluded_paths": value.get("auto_quarantine_excluded_paths", defaults["auto_quarantine_excluded_paths"]),
         }
+        from .response import safe_subfolder
+        safe_subfolder(self.app.config["QUARANTINE_PATH"], policy["quarantine_folder"])
         if not isinstance(policy["auto_quarantine"], bool):
             raise ValueError("Automatic quarantine must be on or off.")
         if policy["mixed_destructive_minimum"] > policy["mixed_threshold"]:
@@ -279,10 +288,11 @@ class MonitoringService:
             raise ValueError("The application cannot read the folder configured in MONITOR_TARGET_PATH.")
         return candidate
 
-    def _validate_quarantine_ready(self, monitored_root=None) -> None:
+    def _validate_quarantine_ready(self, monitored_root=None, folder=None) -> None:
         """Fail closed before enabling real file moves if paths are unsafe or incompatible."""
         root = Path(monitored_root or self.target_path).resolve(strict=True)
         quarantine_setting = Path(self.app.config["QUARANTINE_PATH"]).expanduser()
+        quarantine_setting /= self.policy["quarantine_folder"] if folder is None else folder
         for part in (quarantine_setting, *quarantine_setting.parents):
             if not part.exists():
                 continue
@@ -316,7 +326,7 @@ class MonitoringService:
         if self.is_running:
             raise RuntimeError("Stop the server monitor before changing these settings.")
         if policy["auto_quarantine"]:
-            self._validate_quarantine_ready()
+            self._validate_quarantine_ready(folder=policy["quarantine_folder"])
         self.policy = policy
         self._apply_policy_to_app(enable_real_quarantine=policy["auto_quarantine"])
         if self.policy_path:
@@ -421,14 +431,18 @@ class MonitoringService:
             return False
 
     def _diff_snapshot(self, current: Dict[str, FileState]) -> Tuple[Set[str], Set[str], Set[str]]:
-        previous_paths = set(self._snapshot)
+        return self.diff_snapshots(self._snapshot, current)
+
+    @staticmethod
+    def diff_snapshots(previous, current):
+        previous_paths = set(previous)
         current_paths = set(current)
         created = current_paths - previous_paths
         deleted = previous_paths - current_paths
         modified = {
             path
             for path in current_paths & previous_paths
-            if current[path] != self._snapshot[path]
+            if current[path] != previous[path]
         }
         return created, modified, deleted
 
@@ -447,6 +461,13 @@ class MonitoringService:
                 if self.app:
                     self.app.logger.exception("Monitoring cycle failed")
 
+    def register_samples(self, paths):
+        # Exclude only exact paths allocated by the test runner from the live
+        # window. Other files, even in the same folder, remain monitored.
+        with self._lock:
+            until = monotonic() + max(30, 3 * self.interval_seconds)
+            self._sample_paths.update(dict.fromkeys(paths, until))
+
     def _collect_once(self, reconcile: bool = False) -> None:
         events = self._drain_events()
         created = {path for operation, path in events if operation == "created"}
@@ -461,17 +482,23 @@ class MonitoringService:
         created |= snapshot_created
         modified |= snapshot_modified
         deleted |= snapshot_deleted
-        deleted -= created  # a move reported as delete+create is one file, not two
+        # A write followed by deletion can arrive in the same polling cycle.
+        # Keep the deletion when the path is gone at the end of the scan.
+        gone = deleted - current_snapshot.keys()
+        created -= gone
+        modified -= gone
         # New files may emit both created and modified notifications while
         # they are being written. Count them once as created in this cycle.
         modified -= created
         for path in created | modified:
             deleted.discard(path)
-        for path in deleted:
-            modified.discard(path)
 
         now_monotonic = monotonic()
         with self._lock:
+            self._sample_paths = {p: expiry for p, expiry in self._sample_paths.items()
+                                  if expiry >= now_monotonic}
+            for group in (created, modified, deleted):
+                group.difference_update(self._sample_paths)
             suppressed = {path for path, expires in self._suppressed_delete_paths.items()
                           if expires >= now_monotonic}
             self._suppressed_delete_paths = {
@@ -528,7 +555,7 @@ class MonitoringService:
 
         if file_changes:
             details = (
-                f"{file_changes} file changes: {len(created)} created, "
+                f"{file_changes} file {'change' if file_changes == 1 else 'changes'}: {len(created)} created, "
                 f"{len(modified)} modified, {len(deleted)} deleted. "
                 f"Detected at {operation_rate} changes per second."
             )
@@ -570,7 +597,8 @@ class MonitoringService:
                 ][:100]
                 quarantine_candidates = {
                     item["path"] for item in alert_files
-                    if any(operation in {"created", "modified"} for operation in item["operations"])
+                    # Never move a replacement for a file deleted in this window.
+                    if "deleted" not in item["operations"]
                 }
                 self._persist_alert(
                     "High-volume file-change burst",
@@ -583,7 +611,8 @@ class MonitoringService:
                     extra_rule_trace=[{"signal": "rule_evaluation", "value": window_evaluation}],
                 )
 
-    def _persist_event(        self,
+    def _persist_event(
+        self,
         event_type: str,
         severity: str,
         details: str,
@@ -620,7 +649,8 @@ class MonitoringService:
         file_activity=None,
         quarantine_candidates=None,
         extra_rule_trace=None,
-    ) -> None:
+        notify=True,
+    ):
         if not self.app:
             return
         with self.app.app_context():
@@ -648,8 +678,10 @@ class MonitoringService:
                     self.app, alert, self.target_path,
                     quarantine_candidates if quarantine_candidates is not None else (affected or set()),
                     quarantine_allowed=model_version == "rolling-file-burst-v1",
+                    notify=notify,
                 )
                 # Suppress only our own moves, retaining concurrent external changes.
                 for record in action.result["files"]:
                     if record["status"] == "quarantined":
                         self.note_quarantined_file(record["source"])
+            return alert.to_dict()

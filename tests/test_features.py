@@ -484,6 +484,45 @@ class ResponseTests(unittest.TestCase):
         self.assertEqual(action.result["quarantine"], "quarantined")
         self.assertTrue(all(item["manual"] is False for item in action.result["files"]))
 
+    def test_mixed_burst_does_not_quarantine_deleted_or_replaced_paths(self):
+        self.monitor.update_policy({
+            "window_seconds": 30, "delete_threshold": 10, "modify_threshold": 2,
+            "mixed_threshold": 30, "mixed_destructive_minimum": 10, "auto_quarantine": True,
+        })
+        root = self.monitor.target_path
+        files = [root / name for name in ("gone.txt", "reused.txt", "a.txt", "b.txt")]
+        for path in files:
+            path.write_text("first")
+        self.monitor._collect_once()
+        files[0].unlink()
+        files[1].unlink()
+        # Watchdog can deliver a modification with the final deletion.
+        self.monitor._queue.put(("modified", "gone.txt"))
+        self.monitor._collect_once()
+        files[1].write_text("replacement")
+        for path in files[2:]:
+            path.write_text("second version")
+        self.monitor._collect_once()
+        action = ResponseAction.query.one()
+        self.assertEqual(action.result["quarantine"], "quarantined")
+        self.assertEqual({f["source"] for f in action.result["files"]}, {"a.txt", "b.txt"})
+        self.assertEqual(files[1].read_text(), "replacement")
+        affected = next(t["value"] for t in Alert.query.one().rule_trace if t["signal"] == "affected_files")
+        self.assertEqual({f["path"] for f in affected if "deleted" in f["operations"]},
+                         {"gone.txt", "reused.txt"})
+
+    def test_live_response_distinguishes_missing_source_from_failed_move(self):
+        alert = self.alert()
+        alert.model_version = "rolling-file-burst-v1"
+        root = self.monitor.target_path
+        (root / "locked.txt").write_text("original")
+        with patch("app.response.os.rename", side_effect=PermissionError("locked")):
+            action = respond(self.app, alert, root, {"gone.txt", "locked.txt"})
+        self.assertEqual({f["source"]: f["status"] for f in action.result["files"]},
+                         {"gone.txt": "skipped_missing", "locked.txt": "failed"})
+        self.assertEqual(action.result["quarantine"], "partial_failure")
+        self.assertEqual((root / "locked.txt").read_text(), "original")
+
     def test_automatic_quarantine_obeys_count_extension_and_path_exclusions(self):
         policy = dict(self.monitor.policy)
         policy.update(auto_quarantine=True, auto_quarantine_max_files=1,

@@ -9,6 +9,8 @@
     .dashboard-tabs { display:flex; gap:.35rem; overflow-x:auto; margin:0 0 1.5rem; padding:.4rem; border:1px solid var(--line); border-radius:.9rem; background:var(--surface); scrollbar-width:thin; }
     .dashboard-tab { flex:0 0 auto; padding:.65rem .9rem; border:0; border-radius:.6rem; color:var(--muted); background:transparent; font-size:.82rem; font-weight:750; }
     .dashboard-tab[aria-selected="true"] { color:var(--brand-strong); background:var(--brand-soft); }
+    .restore-controls { display:flex; flex-wrap:wrap; gap:.45rem; justify-content:flex-end; }
+    @media(max-width:720px) { .restore-controls { grid-column:2 / -1; justify-content:flex-start; } }
     .howto-step { display:grid; grid-template-columns:2rem minmax(0,1fr); gap:.8rem; padding:1rem 0; border-bottom:1px solid var(--line); }
     .howto-step:last-child { border-bottom:0; }
     .howto-number { display:grid; place-items:center; width:2rem; height:2rem; border-radius:50%; color:var(--brand-strong); background:var(--brand-soft); font-weight:800; }
@@ -55,6 +57,7 @@
         <nav class="dashboard-tabs" role="tablist" aria-label="Dashboard pages">
             <button class="dashboard-tab" type="button" role="tab" id="tab-start" :aria-selected="activeTab === 'start'" aria-controls="panel-start" @click="setActiveTab('start')"><i class="bi bi-compass me-1"></i>Start here</button>
             <button class="dashboard-tab" type="button" role="tab" id="tab-monitor" :aria-selected="activeTab === 'monitor'" aria-controls="panel-monitor" @click="setActiveTab('monitor')"><i class="bi bi-folder2-open me-1"></i>Monitor files</button>
+            <button class="dashboard-tab" type="button" role="tab" id="tab-test" :aria-selected="activeTab === 'test'" aria-controls="panel-test" @click="setActiveTab('test')"><i class="bi bi-play-circle me-1"></i>Test activity</button>
             <button class="dashboard-tab" type="button" role="tab" id="tab-benchmark" :aria-selected="activeTab === 'benchmark'" aria-controls="panel-benchmark" @click="setActiveTab('benchmark')"><i class="bi bi-bar-chart me-1"></i>Offline SILRAD benchmark</button>
             <button class="dashboard-tab" type="button" role="tab" id="tab-alerts" :aria-selected="activeTab === 'alerts'" aria-controls="panel-alerts" @click="setActiveTab('alerts')"><i class="bi bi-bell me-1"></i>Alerts</button>
             <button class="dashboard-tab" type="button" role="tab" id="tab-account" :aria-selected="activeTab === 'account'" aria-controls="panel-account" @click="setActiveTab('account')"><i class="bi bi-gear me-1"></i>Email & history</button>
@@ -100,14 +103,15 @@
             <h2 id="guide-heading" class="h4 mt-1">How to use RansomShield</h2>
             <p class="muted">For a safe test, use a disposable folder and files you can change.</p>
             <ol class="small mb-0 ps-3">
-                <li>Open <strong>Monitor files</strong> and select a folder.</li>
-                <li>Create, edit, or delete a test file; wait up to five seconds.</li>
-                <li>Review the action and path under <strong>Recent activity</strong>, then stop monitoring.</li>
+                <li>Open <strong>Monitor files</strong>. Choose a folder or start server monitoring.</li>
+                <li>Select <strong>Test activity</strong> on that card, choose <strong>Complete</strong> and start the test.</li>
+                <li>Review the results, download the CSV and select <strong>Clean up</strong> before stopping.</li>
             </ol>
         </section>
-        <p class="small muted">SILRAD is an offline benchmark on labeled dataset events; it does not power live alerts. Live alerts report unusual file activity and do not confirm ransomware. Selected-folder and Windows-agent quarantine are manual; server-folder automatic quarantine is optional.</p>
+        <p class="small muted">SILRAD is an offline benchmark on labeled dataset events; it does not power live alerts. Live alerts report unusual file activity and do not confirm ransomware. Automatic quarantine is optional for selected and server folders. Windows-agent quarantine is manual.</p>
         </section>
 
+        {% include 'activity_tests.html' %}
         <section id="panel-monitor" role="tabpanel" aria-labelledby="tab-monitor" x-show="activeTab === 'monitor'" x-cloak>
         <div class="monitor-page-heading">
             <div><span class="dashboard-section-kicker">File monitoring</span><h2 class="h4 mb-1">Monitor files</h2><p class="small muted mb-0">Choose a folder source, review its status, and manage alert rules.</p></div>
@@ -125,22 +129,33 @@
                     <p class="monitor-source-copy">Choose a folder on this computer. Keep this page open while it is being watched.</p>
                     <div class="monitor-source-actions">
                         <button class="btn-brand" type="button" @click="chooseFolder" :disabled="folderBusy || folderWatching"><i class="me-2" :class="folderWatching ? 'bi bi-check2-circle' : 'bi bi-folder2-open'"></i><span x-text="folderWatching ? 'Folder selected' : 'Choose folder'"></span></button>
-                        <button class="btn-outline-custom" type="button" @click="stopFolderWatch" :disabled="!folderWatching"><i class="bi bi-stop-fill me-2"></i>Stop</button>
+                        <button class="btn-outline-custom" type="button" @click="stopFolderWatch" :disabled="!folderWatching || folderBusy || testBusy || autoBusy || folderChecking"><i class="bi bi-stop-fill me-2"></i>Stop</button>
                     </div>
                     <div class="monitor-source-feedback">
                         <p class="small mb-0" :class="folderMessageType === 'error' ? 'text-danger' : 'muted'" x-text="folderMessage || 'Choose a folder to begin.'" role="status"></p>
                         <p class="monitor-selection" x-show="folderName"><i class="bi bi-folder2 me-1" aria-hidden="true"></i><strong x-text="folderName"></strong><span class="muted"> · </span><span x-text="folderFileCount"></span><span class="muted"> files</span></p>
                     </div>
+                    <div class="small mb-2" x-show="folderWatching">
+                        <div class="monitor-path-block"><span class="monitor-field-label">Quarantine destination</span><code class="text-break" x-text="(browserVaultParent || folderHandle)?.name + ' / ' + browserQuarantineDirectory"></code></div>
+                        <div class="monitor-source-actions my-2">
+                            <button type="button" class="btn-outline-custom" @click="chooseVault()" :disabled="testBusy || folderBusy || autoBusy || folderChecking">Choose destination</button>
+                            <button type="button" class="btn-outline-custom" x-show="browserVaultParent" @click="chooseVault(true)" :disabled="testBusy || folderBusy || autoBusy || folderChecking">Use default</button>
+                            <button type="button" class="btn-outline-custom" @click="exercise.target='browser'; setActiveTab('test')" :disabled="testBusy">Test activity</button>
+                        </div>
+                        <label><input type="checkbox" class="form-check-input me-1" :checked="browserAuto" @change="toggleBrowserAuto($event.target)" :disabled="testBusy || folderBusy || autoBusy"> Automatically quarantine eligible changes for this session</label>
+                        <p class="muted mt-1">Applies the saved exclusions and file limit to new alerts. Select the same destination again to load its history.</p>
+                    </div>
                     <div class="monitor-quarantine-list" x-show="folderQuarantineRecords.length">
-                        <strong class="small d-block mb-1">Quarantined in this selected folder</strong>
+                        <strong class="small d-block mb-1">Selected folder quarantine history</strong>
                         <template x-for="item in folderQuarantineRecords" :key="item.id">
-                            <div class="feed-row py-2">
+                            <div class="d-flex flex-wrap gap-2 align-items-start justify-content-between py-2">
                                 <div class="min-w-0"><span class="small d-block text-break" x-text="item.original_path"></span><span class="muted" style="font-size:.72rem" x-text="item.status === 'restored' ? 'Restored ' + formatDate(item.restored_at) : item.status === 'quarantined' ? 'Quarantined locally · ' + item.size_bytes + ' bytes · SHA-256 ' + item.sha256.slice(0, 16) + '…' : 'Needs review · file was not changed automatically'"></span></div>
-                                <button class="btn-outline-custom btn-sm py-1 px-2" type="button" @click="restoreBrowserFile(item)" :disabled="folderBusy || !folderHandle || item.status !== 'quarantined'" x-text="item.status === 'restored' ? 'Restored' : 'Restore file'"></button>
+                                <button type="button" class="btn-outline-custom btn-sm py-1 px-2" x-show="item.status === 'quarantined'" @click="restoreBrowserFile(item,true)" :disabled="testBusy || autoBusy || folderBusy">Restore elsewhere</button>
+                                <button class="btn-outline-custom btn-sm py-1 px-2" type="button" @click="restoreBrowserFile(item)" :disabled="testBusy || autoBusy || folderBusy || !folderHandle || item.status !== 'quarantined'" x-text="item.status === 'restored' ? 'Restored' : 'Restore file'"></button>
                             </div>
                         </template>
                     </div>
-                    <details class="monitor-help small"><summary>Browser support and privacy</summary><p class="muted mt-2 mb-0">Chrome or Edge asks for read/write access. Files move inside the selected folder to <code>RansomShield Quarantine</code>; file contents are not uploaded. Keep this page open to monitor. Brave may disable the folder-access API.</p></details>
+                    <details class="monitor-help small"><summary>Browser support and privacy</summary><p class="muted mt-2 mb-0">Chrome or Edge asks for read/write access. Files move to the chosen destination under <code>RansomShield Quarantine</code>; file contents are not uploaded. Keep this page open to monitor. Brave may disable the folder-access API.</p></details>
             </section>
             <section class="panel monitor-source-card" aria-labelledby="server-monitor-heading">
                     <div class="monitor-source-heading">
@@ -154,9 +169,10 @@
                     <div class="monitor-path-block"><span class="monitor-field-label">Folder path</span><code class="text-break" x-text="status.target"></code></div>
                     <p class="monitor-config-note"><i class="bi bi-info-circle me-1" aria-hidden="true"></i>Change <code>MONITOR_TARGET_PATH</code> in the project’s <code>.env</code> file, then restart RansomShield.</p>
                     <div class="monitor-source-actions">
-                        <button class="btn-brand" type="button" @click="startMonitor" :disabled="busy || status.running"><i class="bi bi-play-fill me-2"></i>Start server monitor</button>
-                        <button class="btn-outline-custom" type="button" @click="stopMonitor" :disabled="busy || !status.running"><i class="bi bi-stop-fill me-2"></i>Stop server monitor</button>
+                        <button class="btn-brand" type="button" @click="toggleServer()" :disabled="busy || !!monitorPending || status.settings_locked || testBusy"><i class="bi me-2" :class="status.running ? 'bi-stop-fill' : 'bi-play-fill'"></i><span x-text="monitorPending || (status.running ? 'Stop monitoring' : 'Start monitoring')"></span></button>
+                        <button class="btn-outline-custom" type="button" @click="exercise.target='server'; setActiveTab('test')" :disabled="testBusy || !status.running">Test activity</button>
                     </div>
+                    <div class="monitor-path-block mt-3"><span class="monitor-field-label">Quarantine destination</span><code class="text-break" x-text="status.quarantine_location"></code></div>
                     <div class="monitor-stats">
                         <div><span>Files currently in folder</span><strong x-text="status.monitored_files || 0"></strong></div>
                         <div><span>Last changes</span><strong><span x-text="status.last_activity?.files_touched || 0"></span> files</strong></div>
@@ -175,6 +191,10 @@
                     <label class="policy-field">Total changes <span>(files)</span><input class="form-control" type="number" min="1" max="5000" x-model.number="monitorPolicy.mixed_threshold" @input="policyDirty=true" :disabled="status.running || status.settings_locked || busy" required></label>
                     <label class="policy-field">Minimum deletes or edits <span>(files)</span><input class="form-control" type="number" min="1" max="5000" x-model.number="monitorPolicy.mixed_destructive_minimum" @input="policyDirty=true" :disabled="status.running || status.settings_locked || busy" required></label>
                 </div>
+                <label class="policy-field mt-3">Server quarantine subfolder
+                    <input class="form-control" type="text" maxlength="60" placeholder="Leave blank to use the configured quarantine folder" x-model="monitorPolicy.quarantine_folder" @input="policyDirty=true" :disabled="status.running || status.settings_locked || busy">
+                    <span>Choose a name under the server's quarantine location. Set QUARANTINE_PATH in .env to change the base folder.</span>
+                </label>
                 <div class="policy-save-row"><span class="small muted" x-show="status.running || status.settings_locked">Stop the server monitor before changing shared rules.</span><span class="small muted" x-show="!status.running && !status.settings_locked">Changes apply to live folder and endpoint monitoring.</span><button class="btn-brand" type="submit" :disabled="status.running || status.settings_locked || busy"><i class="bi bi-check2 me-1" aria-hidden="true"></i>Save monitoring settings</button></div>
                 <div class="quarantine-settings">
                     <div class="quarantine-heading">
@@ -294,7 +314,7 @@
 
                     <div class="activity-filters">
                         <label class="small">Device <select class="form-select form-select-sm" x-model="activityFilters.device" @change="loadEvents"><option value="">All devices</option><template x-for="device in devices" :key="device.device_id"><option :value="device.device_id" x-text="device.label"></option></template></select></label>
-                        <label class="small">Source <select class="form-select form-select-sm" x-model="activityFilters.source" @change="loadEvents"><option value="">All sources</option><option value="poll">Server folder</option><option value="browser">Browser folder</option><option value="agent">Windows agent</option></select></label>
+                        <label class="small">Source <select class="form-select form-select-sm" x-model="activityFilters.source" @change="loadEvents"><option value="">All sources</option><option value="poll">Server folder</option><option value="browser">Browser folder</option><option value="agent">Windows agent</option><option value="test">Test activity</option></select></label>
                         <label class="small">Action <select class="form-select form-select-sm" x-model="activityFilters.action" @change="loadEvents"><option value="">All actions</option><option value="created">Created</option><option value="modified">Modified</option><option value="deleted">Deleted</option></select></label>
                         <a class="btn-outline-custom btn-sm text-decoration-none" :href="activityExportUrl()">Export CSV</a>
                     </div>
@@ -304,20 +324,20 @@
                             <article class="activity-event">
                                 <span class="feed-icon" :class="event.severity"><i class="bi" :class="event.severity === 'warning' ? 'bi-exclamation-triangle' : 'bi-folder-check'"></i></span>
                                 <div class="activity-event-content">
-                                    <div class="activity-event-top"><div><strong x-text="event.event_type === 'file_activity' ? 'File activity recorded' : event.event_type.replaceAll('_', ' ')"></strong><span class="activity-source" x-text="event.source === 'agent' ? 'Windows endpoint' : event.source === 'browser' ? 'Browser folder' : 'Server folder'"></span></div><span class="muted activity-time" x-text="formatDate(event.created_at)"></span></div>
+                                    <div class="activity-event-top"><div><strong x-text="event.event_type === 'file_activity' ? 'File activity recorded' : event.event_type.replaceAll('_', ' ')"></strong><span class="activity-source" x-text="event.source.endsWith('-test') ? event.source.replace('-', ' ') : event.source === 'agent' ? 'Windows endpoint' : event.source === 'browser' ? 'Browser folder' : 'Server folder'"></span></div><span class="muted activity-time" x-text="formatDate(event.created_at)"></span></div>
                                     <p class="muted small mb-2" x-text="eventSummary(event)"></p>
-                                    <details class="activity-file-list" x-show="eventFiles(event).length">
+                                    <details class="activity-file-list" x-data="{expanded:false}" @toggle.self="expanded=$el.open" x-show="eventFiles(event).length">
                                         <summary><span>View changed files</span><span class="activity-file-count" x-text="eventFiles(event).length"></span></summary>
                                         <div class="activity-file-heading"><span>Action</span><span>File path (inside monitored folder)</span></div>
-                                        <template x-for="file in eventFiles(event).slice(0, 10)" :key="`${file.operation}:${file.path}`">
+                                        <template x-for="file in expanded ? eventFiles(event).slice(0, 10) : []" :key="`${file.operation}:${file.path}`">
                                             <div class="activity-file-row">
                                                 <span class="activity-action" :class="`action-${file.operation}`" x-text="file.operation"></span>
                                                 <code x-text="file.path"></code>
                                             </div>
                                         </template>
-                                        <details class="activity-more-files" x-show="eventFiles(event).length > 10">
+                                        <details class="activity-more-files" x-data="{more:false}" @toggle.self="more=$el.open" x-show="eventFiles(event).length > 10">
                                             <summary x-text="`Show ${eventFiles(event).length - 10} more file changes`"></summary>
-                                            <template x-for="file in eventFiles(event).slice(10)" :key="`${file.operation}:${file.path}`">
+                                            <template x-for="file in expanded && more ? eventFiles(event).slice(10) : []" :key="`${file.operation}:${file.path}`">
                                                 <div class="activity-file-row">
                                                     <span class="activity-action" :class="`action-${file.operation}`" x-text="file.operation"></span>
                                                     <code x-text="file.path"></code>
@@ -372,16 +392,16 @@
                                                     <td class="text-break" x-text="file.path"></td>
                                                     <td>
                                                         <button class="btn-outline-custom btn-sm py-1 px-2" type="button" x-show="isServerFolderAlert(alert) && !isQuarantined(alert, file.path) && !(file.operations || []).includes('deleted')" @click="quarantineAlertFile(alert.id, file.path)" :disabled="busy">Quarantine file</button>
-                                                        <button class="btn-outline-custom btn-sm py-1 px-2" type="button" x-show="isBrowserFolderAlert(alert) && folderMatchesAlert(alert) && !isBrowserQuarantined(alert, file.path) && !(file.operations || []).includes('deleted')" @click="quarantineBrowserFile(alert, file.path)" :disabled="folderBusy || !folderWatching">Quarantine in selected folder</button>
+                                                        <button class="btn-outline-custom btn-sm py-1 px-2" type="button" x-show="isBrowserFolderAlert(alert) && folderMatchesAlert(alert) && !isBrowserQuarantined(alert, file.path) && !(file.operations || []).includes('deleted')" @click="quarantineBrowserFile(alert, file.path)" :disabled="testBusy || autoBusy || folderBusy || !folderWatching">Quarantine in selected folder</button>
                                                         <button class="btn-outline-custom btn-sm py-1 px-2" type="button" x-show="isEndpointAlert(alert) && !isEndpointQuarantined(alert, file.path) && !(file.operations || []).includes('deleted')" @click="quarantineEndpointFile(alert, file.path)" :disabled="busy || endpointForAlert(alert)?.status !== 'online'" x-text="endpointForAlert(alert)?.status === 'online' ? 'Quarantine on device' : 'Device offline'"></button>
-                                                        <span class="muted small" x-show="isQuarantined(alert, file.path)">Quarantined</span>
+                                                        <span class="muted small" x-show="isQuarantined(alert, file.path)" x-text="quarantine.some(item => item.alert_id === alert.id && item.original_path === file.path && item.restored_at) ? 'Restored' : 'Quarantined'"></span>
                                                         <span class="muted small" x-show="isBrowserQuarantined(alert, file.path)">Quarantined in selected folder</span>
                                                         <span class="muted small" x-show="(isServerFolderAlert(alert) || isEndpointAlert(alert)) && (file.operations || []).includes('deleted')">Deleted files cannot be quarantined</span>
                                                         <span class="muted small" x-show="isBrowserFolderAlert(alert) && (file.operations || []).includes('deleted')">Deleted files cannot be quarantined</span>
                                                         <span class="muted small" x-show="isBrowserFolderAlert(alert) && !folderMatchesAlert(alert)">Choose and watch the same folder to quarantine its files.</span>
                                                         <span class="muted small" x-show="isEndpointQuarantined(alert, file.path)">Quarantine request queued or completed · check Devices</span>
                                                         <span class="muted small" x-show="isEndpointRestored(alert, file.path)">Restored on device</span>
-                                                        <span class="muted small" x-show="!isServerFolderAlert(alert) && !isBrowserFolderAlert(alert) && !isEndpointAlert(alert)">This source cannot be quarantined</span>
+                                                        <span class="muted small" x-show="!isServerFolderAlert(alert) && !isBrowserFolderAlert(alert) && !isEndpointAlert(alert) && !isQuarantined(alert,file.path)" x-text="alert.model_version?.endsWith('-test-v1') ? 'Test sample' : 'This source cannot be quarantined'"></span>
                                                     </td>
                                                 </tr>
                                             </template>
@@ -392,7 +412,7 @@
                             <template x-if="alert.response">
                                 <div class="small mt-2">
                                     <strong x-text="alert.response.completed ? 'Response attempt recorded' : 'Response incomplete — review required'"></strong>
-                                    <p class="mb-1" x-text="responseSummary(alert.response)"></p>
+                                    <p class="mb-1" x-text="isBrowserFolderAlert(alert) ? 'Check local quarantine history in Monitor files for moves and restores.' : alert.model_version?.endsWith('-test-v1') ? 'Controlled exercise. Check Test activity for the results.' : responseSummary(alert.response)"></p>
                                     <p class="muted mb-1" x-text="Object.entries(alert.response.notifications || {}).map(([name, state]) => `${name}: ${name === 'email' && ['sent','accepted_by_smtp'].includes(state) ? 'accepted by SMTP; inbox delivery unconfirmed' : state}`).join(' · ')"></p>
                                     <button class="btn-outline-custom btn-sm py-1 px-2 mb-2" type="button" x-show="alert.response.notifications?.email === 'failed'" @click="retryAlertEmail(alert.id)" :disabled="busy">Retry email</button>
                                     <details class="muted mb-2" x-show="(alert.response.notification_attempts?.email || []).length">
@@ -403,8 +423,8 @@
                                     </details>
                                     <details x-show="(alert.response.files || []).length">
                                         <summary>File response details</summary>
-                                        <template x-for="file in alert.response.files || []" :key="file.source">
-                                            <p class="muted mb-1" x-text="`${file.source}: ${file.status}${file.error ? ' — ' + file.error : ''}`"></p>
+                                        <template x-for="(file, index) in alert.response.files || []" :key="file.source + ':' + index">
+                                            <p class="muted mb-1 text-break" x-text="`${file.source}: ${file.status.replaceAll('_', ' ')}${file.error || file.reason ? ' — ' + (file.error || file.reason) : ''}`"></p>
                                         </template>
                                     </details>
                                 </div>
@@ -433,7 +453,7 @@
                 <div><small class="muted">QUARANTINE HISTORY</small><h2 class="h4 mt-1 mb-0">Previously contained files</h2></div>
                 <button class="theme-toggle" type="button" @click="loadQuarantine" :disabled="busy" aria-label="Refresh quarantine"><i class="bi bi-arrow-clockwise"></i></button>
             </div>
-            <p class="px-4 pt-3 muted small mb-0">Server-folder files move to the configured server quarantine. Selected-folder files move locally into <code>RansomShield Quarantine</code> inside the selected folder and can be restored there. Dataset results never move files. Restore checks the file hash and original path before returning it.</p>
+            <p class="px-4 pt-3 muted small mb-0">Server-folder files move to the configured server quarantine. Selected-folder files move locally into <code>RansomShield Quarantine</code> in the chosen destination. Restore them under Monitor files. Dataset results never move files. Restore checks the file hash and original path before returning it.</p>
             <div class="px-4 pb-3" x-show="quarantine.length">
                 <template x-for="item in quarantine" :key="item.id">
                     <article class="feed-row">
@@ -443,7 +463,10 @@
                             <p class="muted small mb-1">Incident #<span x-text="item.alert_id"></span> · <span x-text="item.size_bytes"></span> bytes · SHA-256 <code x-text="item.sha256.slice(0, 16) + '…'"></code></p>
                             <span class="muted" style="font-size:.72rem" x-text="item.restored_at ? 'Restored ' + formatDate(item.restored_at) : 'Quarantined ' + formatDate(item.quarantined_at)"></span>
                         </div>
+                        <div class="restore-controls">
+                        <button class="btn-outline-custom py-2 px-3" type="button" @click="restoreItem(item.id,true)" x-show="!item.restored_at" :disabled="busy">Restore to subfolder</button>
                         <button class="btn-outline-custom py-2 px-3" type="button" @click="restoreItem(item.id)" :disabled="busy || item.restored_at" x-text="item.restored_at ? 'Restored' : 'Restore'"></button>
+                        </div>
                     </article>
                 </template>
             </div>
@@ -465,8 +488,9 @@
 {% endblock %}
 
 {% block scripts %}
+<script src="{{ url_for('static', filename='activity-tests.js') }}"></script>
 <script>
-    const monitorDashboardTabs = ['start', 'monitor', 'benchmark', 'alerts', 'account'];
+    const monitorDashboardTabs = ['start', 'monitor', 'test', 'benchmark', 'alerts', 'account'];
 
     function monitorDashboard() {
         const tabFromLocation = () => {
@@ -474,6 +498,7 @@
             return monitorDashboardTabs.includes(tab) ? tab : 'start';
         };
         return {
+            ...activityTests(),
             csrfToken: document.querySelector('meta[name="csrf-token"]').content,
             activeTab: tabFromLocation(),
             locationChangeHandler: null,
@@ -528,6 +553,7 @@
                 modify_threshold: 20,
                 mixed_threshold: 30,
                 mixed_destructive_minimum: 10,
+                quarantine_folder: "",
                 auto_quarantine: false,
                 auto_quarantine_max_files: 20,
                 auto_quarantine_excluded_extensions: [],
@@ -567,7 +593,7 @@
                 this.stopFolderWatch();
             },
             isLiveActivityAlert(alert) {
-                return ["rolling-file-burst", "browser-folder-burst", "endpoint-agent-burst"]
+                return ["rolling-file-burst", "browser-folder-burst", "endpoint-agent-burst", "server-test-", "browser-test-"]
                     .some(prefix => alert.model_version?.startsWith(prefix));
             },
             eventUsesLegacyFormat(event) {
@@ -629,8 +655,9 @@
                     }
                     this.eventCount = summary.event_count;
                     this.alertCount = summary.alert_count;
-                    this.events = eventData.events;
-                    this.alerts = alertData.alerts;
+                    // Keep expanded rows stable when polling returns unchanged data.
+                    if (JSON.stringify(this.events) !== JSON.stringify(eventData.events)) this.events = eventData.events;
+                    if (JSON.stringify(this.alerts) !== JSON.stringify(alertData.alerts)) this.alerts = alertData.alerts;
                     this.runs = runData.runs;
                     this.quarantine = quarantineData.items;
                     this.devices = deviceData.devices;
@@ -691,6 +718,7 @@
                     this.folderMessageType = 'info';
                     this.folderTimer = window.setInterval(() => this.checkFolder(), 5000);
                 } catch (error) {
+                    this.stopFolderWatch();
                     if (error.name !== 'AbortError') {
                         this.folderMessage = error.message || 'Could not open the selected folder.';
                         this.folderMessageType = 'error';
@@ -703,9 +731,13 @@
                 if (this.folderTimer) window.clearInterval(this.folderTimer);
                 this.folderTimer = null;
                 this.folderWatching = false;
+                this.releaseBrowserSamples();
+                this.browserVaultParent = null;
+                this.browserAuto = false;
                 this.folderHandle = null;
                 this.folderName = '';
                 this.folderMessage = '';
+                this.folderMessageType = 'info';
                 this.folderFileCount = 0;
                 this.folderId = '';
                 this.folderQuarantineRecords = [];
@@ -732,40 +764,36 @@
             },
             async checkFolder(force = false) {
                 if (!this.folderWatching || !this.folderHandle || this.folderChecking || (this.folderBusy && !force)) return;
+                if (this.autoBusy) return;
                 this.folderChecking = true;
+                let triggered, changes;
                 try {
                     const permission = await this.folderHandle.queryPermission({mode: 'readwrite'});
                     if (permission !== 'granted') throw new Error('Folder permission expired. Choose the folder again.');
                     const current = await this.scanFolder(this.folderHandle);
-                    const changes = [];
-                    for (const [path, metadata] of current) {
-                        const old = this.folderSnapshot.get(path);
-                        if (old === undefined) changes.push({operation: 'created', path});
-                        else if (old !== metadata) changes.push({operation: 'modified', path});
-                    }
-                    for (const path of this.folderSnapshot.keys()) {
-                        if (!current.has(path)) changes.push({operation: 'deleted', path});
-                    }
-                    this.folderSnapshot = current;
-                    this.folderFileCount = current.size;
+                    changes = folderChanges(this.folderSnapshot, current).filter(change => !this.samplePath(change.path));
                     for (let offset = 0; offset < changes.length; offset += 100) {
                         const events = changes.slice(offset, offset + 100).filter(change => change.path.length <= 400)
                             .map(change => ({...change, event_id: crypto.randomUUID()}));
                         if (!events.length) continue;
-                        await this.fetchJson('/api/browser-folder/events', {
+                        const observed = await this.fetchJson('/api/browser-folder/events', {
                             method: 'POST',
                             headers: {'Content-Type': 'application/json'},
                             body: JSON.stringify({folder_id: this.folderId, folder_name: this.folderName, events})
                         });
+                        if (observed.alert) triggered = observed.alert;
                     }
+                    this.folderSnapshot = current;
+                    this.folderFileCount = current.size;
                     if (changes.length) await this.refreshAll(false);
                 } catch (error) {
+                    this.stopFolderWatch();
                     this.folderMessage = error.message || 'Folder scan failed. Select the folder again to resume.';
                     this.folderMessageType = 'error';
-                    this.stopFolderWatch();
                 } finally {
                     this.folderChecking = false;
                 }
+                if (triggered && !this.folderBusy) await this.autoMove(triggered,changes);
             },
             async loadBrowserQuarantineRecords(root) {
                 this.folderQuarantineRecords = [];
@@ -780,17 +808,24 @@
                 }
                 const manifest = JSON.parse(await (await manifestHandle.getFile()).text());
                 if (manifest.version !== 1 || !Array.isArray(manifest.records)) throw new Error('The selected folder has an invalid quarantine manifest. Files were left untouched.');
+                if (this.browserVaultParent && manifest.source !== this.folderName) throw new Error('Choose a dedicated destination for this monitored folder.');
+                if (manifest.records.some(item => !item || typeof item.original_path !== 'string'
+                    || item.original_path.split('/').some(p => !p || p === '..' || p === '.' || p.includes('\\'))
+                    || typeof item.id !== 'string' || !/^[a-f0-9-]{36}$/i.test(item.id)
+                    || typeof item.sha256 !== 'string' || !/^[a-f0-9]{64}$/i.test(item.sha256)))
+                    throw new Error('The quarantine history is invalid. Files were left untouched.');
                 this.folderQuarantineRecords = manifest.records;
                 let changed = false;
                 for (const item of this.folderQuarantineRecords) {
                     if (!['moving', 'restoring'].includes(item.status)) continue;
                     const path = item.original_path.split('/');
                     let sourceExists = false, payloadExists = false;
-                    try { const parent = await this.directoryForPath(root, path.slice(0, -1)); await parent.getFileHandle(path.at(-1)); sourceExists = true; }
+                    try { const parent = await this.directoryForPath(this.folderHandle, path.slice(0, -1)); await parent.getFileHandle(path.at(-1)); sourceExists = true; }
                     catch (error) { if (error.name !== 'NotFoundError') throw error; }
                     try { const payloadDir = await quarantineDirectory.getDirectoryHandle(item.id); await payloadDir.getFileHandle('payload'); payloadExists = true; }
                     catch (error) { if (error.name !== 'NotFoundError') throw error; }
-                    if (!sourceExists && payloadExists) item.status = 'quarantined';
+                    if (item.status === "restoring" && item.alternate_restore) item.status = "needs_review";
+                    else if (!sourceExists && payloadExists) item.status = 'quarantined';
                     else if (sourceExists && payloadExists) item.status = 'needs_review';
                     else if (sourceExists && !payloadExists && item.status === 'restoring') {
                         item.status = 'restored';
@@ -801,10 +836,10 @@
                 if (changed) await this.saveBrowserQuarantineRecords();
             },
             async saveBrowserQuarantineRecords() {
-                const directory = await this.folderHandle.getDirectoryHandle(this.browserQuarantineDirectory, {create: true});
+                const directory = await (this.browserVaultParent || this.folderHandle).getDirectoryHandle(this.browserQuarantineDirectory, {create: true});
                 const manifestHandle = await directory.getFileHandle('manifest.json', {create: true});
                 const writable = await manifestHandle.createWritable();
-                await writable.write(JSON.stringify({version: 1, records: this.folderQuarantineRecords}, null, 2));
+                await writable.write(JSON.stringify({version: 1, source:this.folderName, records: this.folderQuarantineRecords}, null, 2));
                 await writable.close();
             },
             async directoryForPath(root, parts, create = false) {
@@ -824,12 +859,12 @@
             resumeFolderPolling() {
                 if (this.folderWatching && !this.folderTimer) this.folderTimer = window.setInterval(() => this.checkFolder(), 5000);
             },
-            async quarantineBrowserFile(alert, relativePath) {
+            async quarantineBrowserFile(alert, relativePath, automatic = false) {
                 if (!this.folderWatching || !this.folderHandle || !this.folderMatchesAlert(alert)) return this.showFeedback('Choose and watch the same folder that created this alert, then try again.', 'error');
                 if (!relativePath || relativePath.length > 400 || relativePath.split('/').some(part => !part || part === '.' || part === '..')) return this.showFeedback('The file path is not safe to move.', 'error');
                 const quarantineId = crypto.randomUUID();
-                const destination = `${this.folderName}\\${this.browserQuarantineDirectory}\\${quarantineId}\\payload`;
-                if (!window.confirm(`Review selected-folder quarantine.\n\nSource:\n${this.folderName}\\${relativePath.replaceAll('/', '\\')}\n\nDestination:\n${destination}\n\nThe file will be moved on this computer. Its contents will not be uploaded. Continue?`)) return;
+                const destination = `${(this.browserVaultParent || this.folderHandle).name}\\${this.browserQuarantineDirectory}\\${quarantineId}\\payload`;
+                if (!automatic && !window.confirm(`Review selected-folder quarantine.\n\nSource:\n${this.folderName}\\${relativePath.replaceAll('/', '\\')}\n\nDestination:\n${destination}\n\nThe file will be moved on this computer. Its contents will not be uploaded. Continue?`)) return;
                 this.folderBusy = true;
                 try {
                     await this.pauseFolderPolling();
@@ -839,17 +874,23 @@
                     const parent = await this.directoryForPath(this.folderHandle, parts.slice(0, -1));
                     const sourceHandle = await parent.getFileHandle(parts.at(-1));
                     const sourceFile = await sourceHandle.getFile();
+                    if (automatic && this.isBrowserFolderAlert(alert) && this.folderSnapshot.get(relativePath) !== `${sourceFile.size}:${sourceFile.lastModified}`) throw new Error('The file changed since the alert. Review it manually.');
                     if (sourceFile.size > 100 * 1024 * 1024) throw new Error('Browser quarantine is limited to files up to 100 MB so the file can be hash-checked safely. Use the Windows endpoint agent for larger files.');
                     if (parts[0] === this.browserQuarantineDirectory) throw new Error('Files already in quarantine cannot be quarantined again.');
                     const sourceHash = await this.sha256File(sourceFile);
-                    const quarantineRoot = await this.folderHandle.getDirectoryHandle(this.browserQuarantineDirectory, {create: true});
+                    if (automatic && alert.model_version === 'browser-test-v1') {
+                        const sample = this.pendingSamples[0]?.plan;
+                        if (!sample || relativePath !== sample.folder + '/sample-0.txt') throw new Error('Invalid quarantine sample.');
+                        await verifySample(sourceHandle, sampleInfo(sample, 0).text + 'edited\n');
+                    }
+                    const quarantineRoot = await (this.browserVaultParent || this.folderHandle).getDirectoryHandle(this.browserQuarantineDirectory, {create: true});
                     let manifestHandle;
                     try { manifestHandle = await quarantineRoot.getFileHandle('manifest.json'); }
                     catch (error) {
                         if (error.name !== 'NotFoundError') throw error;
                         manifestHandle = await quarantineRoot.getFileHandle('manifest.json', {create: true});
                         const initial = await manifestHandle.createWritable();
-                        await initial.write(JSON.stringify({version: 1, records: []}));
+                        await initial.write(JSON.stringify({version: 1, source:this.folderName, records: []}));
                         await initial.close();
                     }
                     const itemDirectory = await quarantineRoot.getDirectoryHandle(quarantineId, {create: true});
@@ -869,12 +910,18 @@
                         await quarantineRoot.removeEntry(quarantineId);
                         throw new Error('The original file changed during quarantine. It was left in place; retry after edits finish.');
                     }
-                    const item = {id: quarantineId, alert_id: alert.id, original_path: relativePath,
+                    let item = {id: quarantineId, alert_id: alert.id, original_path: relativePath,
                         quarantine_path: `${quarantineId}/payload`, sha256: sourceHash, size_bytes: sourceFile.size,
                         quarantined_at: new Date().toISOString(), restored_at: null, status: 'moving'};
                     this.folderQuarantineRecords.push(item);
+                    item = this.folderQuarantineRecords.at(-1);
                     await this.saveBrowserQuarantineRecords();
-                    try { await parent.removeEntry(parts.at(-1)); }
+                    try {
+                        const latest = await (await parent.getFileHandle(parts.at(-1))).getFile();
+                        if (latest.size !== sourceFile.size || await this.sha256File(latest) !== sourceHash)
+                            throw new Error('Source changed during the move. No file was removed.');
+                        await parent.removeEntry(parts.at(-1));
+                    }
                     catch (error) {
                         this.folderQuarantineRecords = this.folderQuarantineRecords.filter(record => record.id !== quarantineId);
                         await this.saveBrowserQuarantineRecords();
@@ -885,29 +932,38 @@
                     item.status = 'quarantined';
                     await this.saveBrowserQuarantineRecords();
                     this.folderSnapshot.delete(relativePath);
+                    this.folderFileCount = this.folderSnapshot.size;
                     this.folderMessage = `Moved ${relativePath} to ${this.browserQuarantineDirectory}. You can restore it below.`;
                     this.folderMessageType = 'info';
-                    await this.checkFolder(true);
-                    await this.refreshAll(false);
+                    if (!automatic) { await this.checkFolder(true); await this.refreshAll(false); }
+                    return item;
                 } catch (error) {
                     this.folderMessage = error.message || 'Could not quarantine the selected-folder file.';
                     this.folderMessageType = 'error';
                 } finally { this.folderBusy = false; this.resumeFolderPolling(); }
             },
-            async restoreBrowserFile(item) {
+            async restoreBrowserFile(item, alternate = false, automatic = false) {
                 if (!this.folderHandle) return this.showFeedback('Choose the same folder again before restoring this file.', 'error');
-                const parts = item.original_path.split('/');
-                const destination = `${this.folderName}\\${item.original_path.replaceAll('/', '\\')}`;
-                if (!window.confirm(`Review restore from selected-folder quarantine.\n\nSource:\n${this.folderName}\\${this.browserQuarantineDirectory}\\${item.quarantine_path.replaceAll('/', '\\')}\n\nRestore destination:\n${destination}\n\nAn existing file will never be overwritten. Continue?`)) return;
+                let root = this.folderHandle;
+                if (alternate) {
+                    try {
+                        root = await window.showDirectoryPicker({mode:'readwrite'});
+                        const vault = await (this.browserVaultParent || this.folderHandle).getDirectoryHandle(this.browserQuarantineDirectory);
+                        if (await vault.resolve(root)) throw new Error('Choose a location outside quarantine.');
+                    } catch (error) { if (error.name !== 'AbortError') this.showFeedback(error.message,'error'); return; }
+                }
+                const parts = alternate ? [item.original_path.split('/').at(-1)] : item.original_path.split('/');
+                const destination = `${root.name}\\${parts.join('\\')}`;
+                if (!automatic && !window.confirm(`Restore ${item.original_path} from ${(this.browserVaultParent || this.folderHandle).name}\\${this.browserQuarantineDirectory}\\${item.quarantine_path} to ${destination}?\n\nExisting files will not be overwritten.`)) return;
                 this.folderBusy = true;
                 try {
                     await this.pauseFolderPolling();
                     if (await this.folderHandle.queryPermission({mode: 'readwrite'}) !== 'granted'
                         && await this.folderHandle.requestPermission({mode: 'readwrite'}) !== 'granted') throw new Error('Read/write permission was not granted.');
-                    const parent = await this.directoryForPath(this.folderHandle, parts.slice(0, -1), true);
+                    const parent = await this.directoryForPath(root, parts.slice(0, -1), true);
                     try { await parent.getFileHandle(parts.at(-1)); throw new Error('A file already exists at the restore location. Rename or move it first; nothing was overwritten.'); }
                     catch (error) { if (error.name !== 'NotFoundError') throw error; }
-                    const quarantineRoot = await this.folderHandle.getDirectoryHandle(this.browserQuarantineDirectory);
+                    const quarantineRoot = await (this.browserVaultParent || this.folderHandle).getDirectoryHandle(this.browserQuarantineDirectory);
                     const itemDirectory = await quarantineRoot.getDirectoryHandle(item.id);
                     const payload = await itemDirectory.getFileHandle('payload');
                     const sourceFile = await payload.getFile();
@@ -927,6 +983,8 @@
                         await parent.removeEntry(parts.at(-1));
                         throw new Error('The quarantine file changed during restore. The restore copy was removed and the source was retained.');
                     }
+                    item.alternate_restore = alternate;
+                    item.restore_destination = destination;
                     item.status = 'restoring';
                     await this.saveBrowserQuarantineRecords();
                     await itemDirectory.removeEntry('payload');
@@ -934,10 +992,11 @@
                     item.status = 'restored';
                     item.restored_at = new Date().toISOString();
                     await this.saveBrowserQuarantineRecords();
-                    this.folderSnapshot.set(item.original_path, `${restored.size}:${restored.lastModified}`);
-                    this.folderMessage = `Restored ${item.original_path}.`;
+                    if (!alternate && !automatic) this.folderSnapshot.set(item.original_path, `${restored.size}:${restored.lastModified}`);
+                    this.folderMessage = `Restored ${destination}.`;
                     this.folderMessageType = 'info';
-                    await this.checkFolder(true);
+                    if (!automatic) await this.checkFolder(true);
+                    return true;
                 } catch (error) {
                     this.folderMessage = error.message || 'Could not restore the selected-folder file.';
                     this.folderMessageType = 'error';
@@ -950,7 +1009,9 @@
                 if (this.monitorPolicy.auto_quarantine && (!previouslyEnabled || this.status.quarantine_mode === 'dry-run')) {
                     const extensions = this.quarantineExcludedExtensionsText || 'none';
                     const paths = this.quarantineExcludedPathsText || 'none';
-                    const restorePath = this.status.quarantine_location || 'the configured quarantine folder';
+                    const currentPath = this.status.quarantine_location || 'the configured quarantine folder';
+                    const base = this.status.policy?.quarantine_folder ? currentPath.slice(0,-this.status.policy.quarantine_folder.length-1) : currentPath;
+                    const restorePath = this.monitorPolicy.quarantine_folder ? base + '/' + this.monitorPolicy.quarantine_folder : base;
                     const approved = window.confirm(`Enable automatic quarantine?\n\nOn a server-folder alert, files move immediately. The alert will list the affected paths, but future files cannot be previewed before the event.\n\nMaximum: ${this.monitorPolicy.auto_quarantine_max_files} files per alert.\nExcluded extensions: ${extensions}\nExcluded folders: ${paths}\nRestore from: ${restorePath}\n\nContinue?`);
                     if (!approved) { this.monitorPolicy.auto_quarantine = false; return; }
                 }
@@ -1014,7 +1075,7 @@
                 const files = response.files || [];
                 const moved = files.filter(file => file.status === 'quarantined').length;
                 const failed = files.filter(file => file.status === 'failed').length;
-                const skipped = files.filter(file => ['skipped_size_limit', 'skipped_file_limit', 'excluded_extension', 'excluded_path'].includes(file.status)).length;
+                const skipped = files.filter(file => /^(skipped_|excluded_)/.test(file.status)).length;
                 return `${moved} files quarantined; ${failed} failed; ${skipped} skipped by quarantine safeguards.${response.quarantine === 'disabled' ? ' Automatic quarantine is off.' : ''}`;
             },
             activityQuery() {
@@ -1081,10 +1142,12 @@
                     this.showFeedback(error.message, 'error');
                 }
             },
-            async restoreItem(itemId) {
+            async restoreItem(itemId, alternate = false) {
+                const folder = alternate ? window.prompt('New subfolder name inside the server folder')?.trim() : '';
+                if (alternate && !folder) return;
                 const item = this.quarantine.find(entry => entry.id === itemId);
-                if (item && !window.confirm(`Review restore before moving the file.\n\nSource in quarantine:\n${item.quarantine_path}\n\nRestore destination:\n${this.status.target}\\${item.original_path.replaceAll('/', '\\')}\n\nExisting files will not be overwritten. Continue?`)) return;
-                const result = await this.performAction(`/api/quarantine/${itemId}/restore`);
+                if (item && !window.confirm(`Review restore before moving the file.\n\nSource in quarantine:\n${item.quarantine_path}\n\nRestore destination:\n${this.status.target}\\${folder ? folder + '\\' + item.original_path.split('/').at(-1) : item.original_path.replaceAll('/', '\\')}\n\nExisting files will not be overwritten. Continue?`)) return;
+                const result = await this.performAction(`/api/quarantine/${itemId}/restore`, {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({folder})});
                 if (result && result.ok) await this.loadQuarantine();
             },
             isServerFolderAlert(alert) {

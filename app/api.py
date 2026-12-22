@@ -305,14 +305,15 @@ def browser_folder_events():
         accepted += 1
 
     db.session.commit()
-    alert_created = evaluate_browser_folder_window(folder_id, folder_name, current_user.id) if accepted else False
+    alert = evaluate_browser_folder_window(folder_id, folder_name, current_user.id) if accepted else None
+    alert_created = bool(alert)
     if accepted:
         record_audit("folder_activity_received", folder=folder_name, events=accepted, alert_created=alert_created)
         db.session.commit()
-    return jsonify(ok=True, accepted=accepted, alert_created=alert_created), 202
+    return jsonify(ok=True, accepted=accepted, alert_created=alert_created, alert=alert or None), 202
 
 
-def evaluate_browser_folder_window(folder_id: str, folder_name: str, user_id: int) -> bool:
+def evaluate_browser_folder_window(folder_id: str, folder_name: str, user_id: int):
     """Apply the published rolling burst rules to one authenticated browser folder."""
     now = datetime.now(timezone.utc)
     policy = current_app.extensions["monitoring_service"].policy
@@ -330,7 +331,8 @@ def evaluate_browser_folder_window(folder_id: str, folder_name: str, user_id: in
             continue
         operation = event.event_type.removeprefix("file_")
         if operation in paths:
-            paths[operation].add(event.details.removeprefix(f"{prefix}{operation} "))
+            activity = event.file_activity or [{}]
+            paths[operation].add(activity[0].get("path") or event.details.removeprefix(f"{prefix}{operation} "))
     evaluation = evaluate_burst(paths, policy)
     if not evaluation["triggered"]:
         return False
@@ -338,7 +340,7 @@ def evaluate_browser_folder_window(folder_id: str, folder_name: str, user_id: in
             Alert.created_at >= now - timedelta(seconds=60)).first():
         return False
     created, modified, deleted = (paths[key] for key in ("created", "modified", "deleted"))
-    current_app.extensions["monitoring_service"]._persist_alert(
+    return current_app.extensions["monitoring_service"]._persist_alert(
         "Browser folder file-change burst",
         (f"{burst_details(evaluation, f'Browser folder {folder_name}')} "
          "This alert reports an unusual file-change pattern. "
@@ -355,7 +357,6 @@ def evaluate_browser_folder_window(folder_id: str, folder_name: str, user_id: in
                           {"signal": "selected_folder_name", "value": folder_name},
                           {"signal": "rule_evaluation", "value": evaluation}],
     )
-    return True
 
 
 def evaluate_agent_window(agent: str, user_id: int) -> bool:
@@ -513,7 +514,8 @@ def monitor_status():
             "last_successful_scan": None, "last_risk_score": 0, "monitored_files": 0,
             "dropped_events": 0, "queue_depth": 0, "collector": "poll", "last_activity": {},
         }
-    status["quarantine_location"] = str(Path(current_app.config["QUARANTINE_PATH"]).resolve())
+    from .response import quarantine_destination
+    status["quarantine_location"] = str(quarantine_destination(current_app))
     return jsonify(
         {
             "status": status,
@@ -939,10 +941,17 @@ def restore_item(item_id: int):
     check_alert_owner(item.alert_id)
     from .response import restore_quarantine
     try:
-        restore_quarantine(current_app, item, Path(current_app.config["MONITOR_TARGET_PATH"]))
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            raise ValueError("Invalid restore destination.")
+        folder = body.get("folder", "")
+        restore_quarantine(current_app, item, Path(current_app.config["MONITOR_TARGET_PATH"]), folder)
+        record_audit("file_restored", item_id=item.id, path=item.original_path, folder=folder)
+        db.session.commit()
     except (OSError, ValueError) as exc:
         return jsonify(ok=False, message=str(exc), item=item.to_dict()), 422
-    return jsonify(ok=True, message=f"Restored {item.original_path}.", item=item.to_dict())
+    destination = f"{folder}/{Path(item.original_path).name}" if folder else item.original_path
+    return jsonify(ok=True, message=f"Restored {destination}.", item=item.to_dict())
 
 
 @api.get("/notifications")
@@ -982,14 +991,15 @@ def list_events(limit_override=None):
     query = MonitoringEvent.query.filter_by(user_id=current_user.id)
     source = request.args.get("source", "").strip().lower()
     if source:
-        if source not in {"poll", "browser", "agent"}:
+        if source not in {"poll", "browser", "agent", "test"}:
             return jsonify(ok=False, message="Unknown activity source."), 400
-        query = query.filter(MonitoringEvent.source == source)
+        sources = {"poll": ("poll", "watchdog", "reconcile"), "test": ("server-test", "browser-test")}
+        query = query.filter(MonitoringEvent.source.in_(sources.get(source, (source,))))
     action = request.args.get("action", "").strip().lower()
     if action:
         if action not in {"created", "modified", "deleted"}:
             return jsonify(ok=False, message="action must be created, modified, or deleted."), 400
-        query = query.filter(MonitoringEvent.event_type == f"file_{action}")
+        query = query.filter(MonitoringEvent.event_type.in_((f"file_{action}", "file_activity")))
     device = request.args.get("device", "").strip()
     if device:
         owned_device = AgentDevice.query.filter_by(user_id=current_user.id, device_id=device).first()
@@ -1034,7 +1044,13 @@ def list_events(limit_override=None):
     for event in reversed(rows):
         match = browser_event.match(event.details or "") if event.source == "browser" else None
         if not match:
-            grouped.append(event.to_dict())
+            row = event.to_dict()
+            if action and row["event_type"] == "file_activity":
+                row["file_activity"] = [change for change in row.get("file_activity") or []
+                                        if change.get("operation") == action]
+                if not row["file_activity"]:
+                    continue
+            grouped.append(row)
             continue
 
         folder_id, folder_name = match.groups()
@@ -1080,7 +1096,7 @@ def list_events(limit_override=None):
             item["file_activity"].sort(key=lambda change: (change["operation"], change["path"].casefold()))
             total = len(item["file_activity"])
             item["details"] = (
-                f"Browser folder ({item.pop('folder_name')}): {total} changes "
+                f"Browser folder ({item.pop('folder_name')}): {total} change{'s' if total != 1 else ''} "
                 f"({counts['created']} created, {counts['modified']} modified, {counts['deleted']} deleted)."
             )
             result.append(item)
@@ -1095,7 +1111,7 @@ def list_events(limit_override=None):
 def export_events_csv():
     # Reuse the same account-scoped filters and browser-folder grouping as the UI.
     response = list_events(limit_override=5000)
-    if response.status_code >= 400:
+    if isinstance(response, tuple) or response.status_code >= 400:
         return response
     grouped = response.get_json()
     if grouped is None or not isinstance(grouped, dict) or "events" not in grouped:

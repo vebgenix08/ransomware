@@ -96,7 +96,8 @@ def create_app(test_config: Optional[dict] = None) -> Flask:
         # detection plus a deliberate deployment-level setting.
         AUTO_QUARANTINE=str(auto_quarantine_setting).lower() == "true",
         QUARANTINE_MODE=str(quarantine_mode_setting).lower(),
-        QUARANTINE_PATH=str(Path(app.instance_path) / "quarantine"),
+        QUARANTINE_PATH=(env_file_values.get("QUARANTINE_PATH") or os.environ.get("QUARANTINE_PATH")
+                         or str(Path(app.instance_path) / "quarantine")),
         MONITOR_TARGET_PATH=(env_file_values.get("MONITOR_TARGET_PATH") or
                              os.environ.get("MONITOR_TARGET_PATH") or
                              str(Path(app.instance_path) / "monitor_target")),
@@ -165,6 +166,8 @@ def create_app(test_config: Optional[dict] = None) -> Flask:
     app.register_blueprint(main)
     app.register_blueprint(auth)
     app.register_blueprint(api)
+    from .activity_tests import activity_tests
+    app.register_blueprint(activity_tests)
 
     database_uri = app.config.get("SQLALCHEMY_DATABASE_URI", "")
     if database_uri in ("sqlite://", "sqlite:///:memory:"):
