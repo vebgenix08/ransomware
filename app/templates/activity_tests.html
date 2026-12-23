@@ -13,8 +13,9 @@
             </label>
             <label class="col-6 col-md-4 policy-field">Action
                 <select class="form-select" x-model="exercise.action">
+                    <option value="complete">Complete · all 11 steps</option>
                     <template x-for="action in scenarios" :key="action">
-                        <option :value="action" x-text="action === 'complete' ? 'Complete · all 11 steps' : action[0].toUpperCase() + action.slice(1)"></option>
+                        <option :value="action" x-text="action[0].toUpperCase() + action.slice(1)"></option>
                     </template>
                 </select>
             </label>
@@ -34,9 +35,16 @@
             </label>
         </fieldset>
         <p class="small mt-3 mb-2 text-break"><strong>Folder · </strong><span x-text="exercise.target === 'browser' ? (folderName || 'Choose a folder in Monitor files') : status.running ? status.target : 'Start server monitoring in Monitor files'"></span></p>
+        <div class="mb-3" x-show="exercise.target === 'browser' && folderWatching && ['complete', 'quarantine'].includes(exercise.action)">
+            <p class="small mb-2"><strong>Quarantine destination · </strong><span class="text-break" x-text="vaultLabel()"></span></p>
+            <p role="status" class="small mb-2" x-show="needsTestVault()">This test moves and restores one sample. Choose a folder outside the monitored folder first.</p>
+            <button type="button" x-show="needsTestVault()" class="btn-outline-custom" @click="chooseVault()" :disabled="folderBusy || folderChecking || testBusy || autoBusy">Choose quarantine folder</button>
+            <span class="small text-danger" role="alert" x-show="folderMessageType === 'error'" x-text="folderMessage"></span>
+        </div>
+        <p class="small muted" x-show="exercise.target === 'browser'">Test activity uses generated samples. Quarantine moves one sample and restores it immediately. To see files stay in quarantine, enable auto quarantine in Monitor files and edit files directly in the monitored folder.</p>
         <p class="small muted">Normal creates files only. Mixed uses at least three files. Alert and Quarantine use the saved limit, up to 500 edits. Quarantine moves and restores one sample even in manual mode. Pause and stop take effect between steps. Clean up the last samples before closing this page.</p>
         <div class="monitor-source-actions">
-            <button class="btn-brand" type="submit" :disabled="testBusy || folderBusy || autoBusy || (exercise.target === 'browser' ? !folderWatching : !status.running)">Start test</button>
+            <button class="btn-brand" type="submit" :disabled="testBusy || folderBusy || autoBusy || folderChecking || needsTestVault() || (exercise.target === 'browser' ? !folderWatching : !status.running)">Start test</button>
             <button class="btn-outline-custom" type="button" @click="paused = !paused" :disabled="!testBusy || stopping" x-text="paused ? (exercise.mode === 'manual' ? 'Next step' : 'Resume') : 'Pause'"></button>
             <button class="btn-outline-custom" type="button" @click="stopping = true" :disabled="!testBusy || stopping">Stop test</button>
             <button class="btn-outline-custom" type="button" @click="cleanupTests()" :disabled="testBusy || !pendingSamples.length">Clean up</button>

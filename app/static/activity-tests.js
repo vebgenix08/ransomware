@@ -97,12 +97,13 @@ function activityTests() {
     const scenarios = ['create','modify','delete','rename','copy','move','mixed','random','normal','alert','quarantine'];
     const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
     const samples = new Set();
+    const pendingChanges = new Map();
     return {
-        scenarios: [...scenarios, 'complete'],
+        scenarios,
         exercise: {target:'browser', action:'complete', count:5, interval:2, repeats:1, mode:'automatic'},
         testBusy:false, paused:false, stopping:false, testMessage:'', testRows:[], pendingSamples:[],
         testStep:0, testTotal:0, monitorPending:'', browserVaultParent:null, browserAuto:false,
-        autoBusy:false,
+        autoBusy:false, autoResult:'',
         async toggleServer() {
             if (this.monitorPending) return;
             const stop = this.status.running;
@@ -112,19 +113,43 @@ function activityTests() {
                 if (result?.status) Object.assign(this.status, result.status);
             } finally { this.monitorPending = ''; }
         },
+        vaultLabel() {
+            const parent = this.browserVaultParent;
+            if (!parent) return 'Not selected';
+            return parent.location ? parent.location + '\\' + this.browserQuarantineDirectory
+                : parent.name + ' / ' + this.browserQuarantineDirectory;
+        },
+        needsTestVault() {
+            return this.exercise.target === 'browser' && this.folderWatching && !this.browserVaultParent
+                && ['complete','quarantine'].includes(this.exercise.action);
+        },
         async chooseVault(reset = false) {
+            if (!this.folderWatching || this.folderBusy || this.autoBusy || this.testBusy || this.folderChecking) return;
             const old = this.browserVaultParent, records = this.folderQuarantineRecords;
             this.folderBusy = true;
             try {
+                if (this.nativeWatch) {
+                    await this.pauseFolderPolling();
+                    const result = await this.windowsRequest('destination', {reset});
+                    if (!result.cancelled) {
+                        this.browserVaultParent = reset ? null : {name: result.name, location: result.location};
+                        this.folderQuarantineRecords = result.records;
+                        this.resetBrowserAuto();
+                        this.folderMessage = reset ? 'Destination cleared. Existing files stay in their previous location.' : 'Quarantine destination set. Reopen the same destination to see its history.';
+                        this.folderMessageType = 'info';
+                    }
+                    return;
+                }
                 const parent = reset ? null : await window.showDirectoryPicker({mode:'readwrite'});
-                if (parent && (await parent.resolve(this.folderHandle) || await this.folderHandle.resolve(parent)))
+                if (parent && (await parent.isSameEntry(this.folderHandle) || await parent.resolve(this.folderHandle)
+                        || await this.folderHandle.resolve(parent) || ['ransomshield quarantine','ransomshield windows quarantine'].includes(parent.name.toLowerCase())))
                     throw new Error('Choose a separate folder outside the watched folder.');
                 await this.pauseFolderPolling();
                 this.browserVaultParent = parent;
                 await this.loadBrowserQuarantineRecords(parent || this.folderHandle);
-                this.browserAuto = false;
+                this.resetBrowserAuto();
                 this.folderMessageType = 'info';
-                this.folderMessage = 'Destination updated. Reopen the previous destination to see its history.';
+                this.folderMessage = reset ? 'Destination cleared. Existing files stay in their previous location.' : 'Quarantine destination set. Reopen the same destination to see its history.';
             } catch (error) {
                 this.browserVaultParent = old;
                 this.folderQuarantineRecords = records;
@@ -134,27 +159,62 @@ function activityTests() {
                 }
             } finally { this.folderBusy = false; this.resumeFolderPolling(); }
         },
+        resetBrowserAuto() {
+            this.browserAuto = false;
+            this.autoResult = '';
+            pendingChanges.clear();
+        },
         toggleBrowserAuto(input) {
-            this.browserAuto = input.checked && window.confirm('Move eligible files on new alerts for this watch session? This can move legitimate files. Saved exclusions and the per-alert maximum apply. Deleted files cannot be moved.');
+            this.resetBrowserAuto();
+            this.browserAuto = !!this.browserVaultParent && input.checked && window.confirm(
+                'Enable automatic quarantine for ' + this.folderName + '?\n\nDestination: ' + this.vaultLabel()
+                + '\n\nNew live alerts can move legitimate files. Saved exclusions and the per-alert maximum apply. Deleted files cannot be moved.');
             input.checked = this.browserAuto;
         },
-        async autoMove(alert, changes) {
-            if (!this.browserAuto || !this.folderMatchesAlert(alert)) return;
+        trackAutoChanges(changes, current) {
+            const now = Date.now();
+            const cutoff = now - (this.status.policy?.window_seconds || 30) * 1000;
+            for (const [path, item] of pendingChanges) {
+                if (item.time < cutoff || current.get(path) !== item.metadata) pendingChanges.delete(path);
+            }
+            for (const change of changes) {
+                if (change.operation !== 'deleted' && change.path.length <= 400) {
+                    pendingChanges.set(change.path, {time:now, metadata:current.get(change.path)});
+                }
+            }
+        },
+        async autoMove(alert) {
+            if (!this.browserAuto || !this.browserVaultParent || !this.folderMatchesAlert(alert)) return;
             const policy = this.status.policy;
-            const paths = new Set(changes.filter(c => c.operation !== 'deleted').map(c => c.path));
+            if (!policy) {
+                this.autoResult = 'Monitoring rules unavailable. Review the alert manually.';
+                return;
+            }
             const entries = alert.rule_trace.find(r => r.signal === 'affected_files')?.value || [];
-            let count = 0;
+            let count = 0, skipped = 0, failed = 0;
+            let reason = '';
             this.autoBusy = true;
             try {
                 for (const entry of entries) {
-                    if (!this.browserAuto || count >= policy.auto_quarantine_max_files) break;
+                    if (!this.browserAuto) break;
                     const path = entry.path, lower = path.toLowerCase();
-                    if (!paths.has(path) || entry.operations.includes('deleted')
-                        || policy.auto_quarantine_excluded_extensions.some(ext => lower.endsWith(ext))
-                        || policy.auto_quarantine_excluded_paths.some(p => lower === p.toLowerCase() || lower.startsWith(p.toLowerCase() + '/'))) continue;
-                    if (!await this.quarantineBrowserFile(alert, path, true)) break;
-                    count++;
+                    const pending = pendingChanges.get(path);
+                    pendingChanges.delete(path);
+                    if (!pending || pending.metadata !== this.folderSnapshot.get(path)
+                        || count >= policy.auto_quarantine_max_files || entry.operations.includes('deleted')
+                        || policy.auto_quarantine_excluded_extensions.some(ext => lower.endsWith(ext.toLowerCase()))
+                        || policy.auto_quarantine_excluded_paths.some(p => lower === p.toLowerCase() || lower.startsWith(p.toLowerCase() + '/'))) {
+                        skipped++;
+                        continue;
+                    }
+                    const item = await this.quarantineBrowserFile(alert, path, true);
+                    if (item) count++;
+                    else {
+                        failed++;
+                        reason = this.folderMessage || 'Review the alert manually.';
+                    }
                 }
+                this.autoResult = 'Alert #' + alert.id + ' · ' + count + ' moved · ' + skipped + ' skipped · ' + failed + ' failed. ' + reason;
             } finally { this.autoBusy = false; }
         },
         releaseBrowserSamples() {
@@ -185,7 +245,8 @@ function activityTests() {
                 if (plan.target === 'browser') {
                     await this.pauseFolderPolling();
                     try {
-                        await browserStep(this, plan, true);
+                        if (plan.native) await this.postTest('cleanup', {token});
+                        else await browserStep(this, plan, true);
                         this.markSamples(plan, false);
                     } finally { this.resumeFolderPolling(); }
                 } else await this.postTest('cleanup', {token});
@@ -203,17 +264,20 @@ function activityTests() {
         async executeStep(action, settings) {
             const begin = performance.now();
             const browser = settings.target === 'browser';
-            const {plan,token} = await this.postTest('plan', {...settings,action,watch:browser ? this.folderId : ''});
+            const {plan,token} = await this.postTest('plan', {...settings,action,native:browser && this.nativeWatch,watch:browser ? this.folderId : ''});
             this.pendingSamples.push({plan,token});
             if (browser) this.markSamples(plan,true);
             let events;
-            if (browser) {
+            if (browser && !plan.native) {
                 await this.pauseFolderPolling();
                 try { events = await browserStep(this,plan); }
                 finally { this.resumeFolderPolling(); }
             }
-            const result = await this.postTest('run',{token,events});
-            if (browser && action === 'quarantine' && result.alert && result.counts.modified === plan.actions.length) {
+            if (plan.native) await this.pauseFolderPolling();
+            let result;
+            try { result = await this.postTest('run',{token,events}); }
+            finally { if (plan.native) this.resumeFolderPolling(); }
+            if (browser && !plan.native && action === 'quarantine' && result.alert && result.counts.modified === plan.actions.length) {
                 const path = plan.folder + '/sample-0.txt';
                 const dir = await this.folderHandle.getDirectoryHandle(plan.folder);
                 const expected = sampleInfo(plan,0).text + 'edited\n';
@@ -234,6 +298,10 @@ function activityTests() {
         },
         async startTests() {
             if (this.testBusy) return;
+            if (this.needsTestVault()) {
+                this.testMessage = 'Choose a separate quarantine folder before starting this test.';
+                return;
+            }
             if (this.policyDirty) {
                 this.testMessage = 'Save your changes in Monitor files before testing.';
                 return;

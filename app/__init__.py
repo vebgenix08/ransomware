@@ -3,7 +3,8 @@ import secrets
 from pathlib import Path
 from typing import Optional
 
-from flask import Flask
+from flask import Flask, jsonify, request
+from flask_wtf.csrf import CSRFError
 from dotenv import dotenv_values, load_dotenv
 from sqlalchemy import event
 from sqlalchemy.engine import Engine
@@ -117,6 +118,8 @@ def create_app(test_config: Optional[dict] = None) -> Flask:
         FIREBASE_PROJECT_ID=os.environ.get("FIREBASE_PROJECT_ID", "").strip(),
         FIREBASE_MESSAGING_SENDER_ID=os.environ.get("FIREBASE_MESSAGING_SENDER_ID", "").strip(),
         FIREBASE_APP_ID=os.environ.get("FIREBASE_APP_ID", "").strip(),
+        LOCAL_WINDOWS_PICKER=False,
+        LOCAL_AGENT_FOLDER=os.environ.get("LOCAL_AGENT_FOLDER", "").strip(),
         AGENT_API_TOKEN=os.environ.get("AGENT_API_TOKEN", "").strip(),
         AGENT_OWNER_EMAIL=os.environ.get("AGENT_OWNER_EMAIL", "").strip().lower(),
     )
@@ -141,6 +144,15 @@ def create_app(test_config: Optional[dict] = None) -> Flask:
     db.init_app(app)
     login_manager.init_app(app)
     csrf.init_app(app)
+
+    @app.errorhandler(CSRFError)
+    def csrf_failure(error):
+        if not request.path.startswith("/api/"):
+            return error
+        expired = error.description == "The CSRF token has expired."
+        return jsonify(code="csrf_expired" if expired else "csrf_invalid",
+                       message="Session verification failed. Refresh the dashboard and sign in again."), 400
+
     migrate.init_app(app, db)
 
     @app.context_processor
@@ -168,6 +180,8 @@ def create_app(test_config: Optional[dict] = None) -> Flask:
     app.register_blueprint(api)
     from .activity_tests import activity_tests
     app.register_blueprint(activity_tests)
+    from .local_folders import local_folders
+    app.register_blueprint(local_folders)
 
     database_uri = app.config.get("SQLALCHEMY_DATABASE_URI", "")
     if database_uri in ("sqlite://", "sqlite:///:memory:"):

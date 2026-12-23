@@ -4,6 +4,16 @@ The endpoint agent watches one selected folder on a Windows computer and sends f
 
 You can request remote quarantine from an open endpoint alert. RansomShield asks for confirmation, then queues the command for that device. The agent moves the file into `%LOCALAPPDATA%\RansomShield\quarantine\<device-id>` on the same computer and reports its hash and status. Restore is also a confirmed command. Existing files are never overwritten. The agent must be online to receive commands.
 
+## Run on the same Windows PC
+
+1. Set `AGENT_OWNER_EMAIL` to the verified account email and `AGENT_API_TOKEN` to a private random token in the project's local `.env`. Keep the token private. Set `LOCAL_AGENT_FOLDER=instance/windows-agent` or enter an existing absolute path to a separate folder.
+2. From the project directory, run `.\.venv\Scripts\python.exe run.py`. Restart after changing settings.
+3. Double-click `scripts\start_local_agent.bat`. Keep its window open. The shortcut reads the local settings and connects to the app on this PC. It creates the default folder if needed.
+4. Open **Monitor files → Devices** and check that **Local-Windows** is online. In File Explorer, make a new text file in the agent folder, save an edit and delete the test file. Check **Recent activity** with **Source** set to **Windows agent**.
+5. Press **Ctrl+C** in the agent window to stop it. Run the shortcut again after restarting the PC.
+
+The following instructions cover a separate Windows device.
+
 ## 1. Configure the RansomShield server
 
 The server must be reachable from the Windows computer. Use the HTTPS address of the deployed app, or a trusted HTTPS address on your network.

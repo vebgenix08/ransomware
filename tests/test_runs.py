@@ -246,7 +246,9 @@ class RunTests(unittest.TestCase):
         self.assertIn('Source', dashboard.text)
         self.assertIn('Action', dashboard.text)
         self.assertNotIn('datetime-local', dashboard.text)
-        self.assertIn('Quarantine in selected folder', dashboard.text)
+        self.assertIn('Move to quarantine', dashboard.text)
+        self.assertIn('Choose quarantine folder', dashboard.text)
+        self.assertNotIn('Use default</button>', dashboard.text)
         self.assertIn('RansomShield Quarantine', dashboard.text)
         self.assertIn("showDirectoryPicker({mode: 'readwrite'})", dashboard.text)
 

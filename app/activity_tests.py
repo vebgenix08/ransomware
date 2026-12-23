@@ -74,8 +74,12 @@ def write_new(path, data):
         stream.write(data)
 
 
-def server_step(monitor, plan, cleanup=False):
-    root = monitor.target_path / plan["folder"]
+def server_step(monitor, plan, cleanup=False, watch=None):
+    base = monitor.target_path
+    if watch:
+        from .local_folders import validate_root
+        base = validate_root(watch["root"])
+    root = base / plan["folder"]
     if not cleanup:
         root.mkdir()
     elif not root.exists():
@@ -84,7 +88,8 @@ def server_step(monitor, plan, cleanup=False):
         raise ValueError("Cannot use a linked test folder.")
     names = [p for _, name, target in samples(plan) for p in (name, target) if p]
     # On Windows, Watchdog may label a removed directory as a deleted file.
-    monitor.register_samples([root.name, f"{root.name}/moved", *(f"{root.name}/{name}" for name in names)])
+    if not watch:
+        monitor.register_samples([root.name, f"{root.name}/moved", *(f"{root.name}/{name}" for name in names)])
     if cleanup:
         for action, name, target in samples(plan):
             data = payload(plan, name)
@@ -125,7 +130,7 @@ def server_step(monitor, plan, cleanup=False):
     return dict(zip(OPERATIONS, monitor.diff_snapshots(before, take_snapshot(root))))
 
 
-def report(monitor, plan, paths):
+def report(monitor, plan, paths, watch=None):
     expected = expected_paths(plan)
     evaluation = evaluate_burst(paths, monitor.policy)
     predicted_counts = {op: len(group) for op, group in expected.items()}
@@ -175,6 +180,20 @@ def report(monitor, plan, paths):
         restore_quarantine(current_app, item, monitor.target_path)
         verify(monitor.target_path / relative, data)
         result["restored"] = 1
+    if watch and plan["action"] == "quarantine" and alert and paths == expected:
+        from .local_folders import contain, restore
+        name = "sample-0.txt"
+        relative = f"{plan['folder']}/{name}"
+        data = payload(plan, name) + b"edited\n"
+        file = watch["root"] / relative
+        verify(file, data)
+        info = file.stat()
+        watch["files"][relative] = f"{info.st_size}:{info.st_mtime_ns}"
+        record = db.session.get(Alert, alert["id"])
+        item = contain(watch, record, relative)
+        restore(watch, item)
+        verify(file, data)
+        result.update(moved=1, restored=1)
     if alert and result["passed"] and (plan["action"] != "quarantine" or result["restored"]):
         # Exercise alerts remain available under Resolved and All, without
         # hiding open incidents from the dashboard's limited live feed.
@@ -202,8 +221,14 @@ def exercise(operation):
             watch = body.get("watch", "")
             if not isinstance(watch, str) or len(watch) > 64 or (target == "browser" and not watch):
                 raise ValueError("Choose a folder first.")
+            native = target == "browser" and body.get("native") is True
             action = body.get("action")
-            plan = dict(owner=current_user.id, target=target, watch=watch, action=action,
+            if native:
+                from .local_folders import separate_destination, watch_for
+                selection = watch_for(watch)
+                if action == "quarantine":
+                    separate_destination(selection["root"], selection["parent"])
+            plan = dict(native=native, owner=current_user.id, target=target, watch=watch, action=action,
                         actions=plan_step(action, body.get("count"), monitor.policy),
                         folder="RS-Test-" + token_hex(12))
         else:
@@ -218,6 +243,16 @@ def exercise(operation):
             return jsonify(message="Start server monitoring with this account first."), 409
         if operation == "plan":
             return jsonify(plan=plan, token=signer.dumps(plan))
+        if plan.get("native") and operation in ("run", "cleanup"):
+            from .local_folders import separate_destination, watch_for
+            watch = watch_for(plan["watch"])
+            with watch["lock"]:
+                if operation == "run" and plan["action"] == "quarantine":
+                    separate_destination(watch["root"], watch["parent"])
+                paths = server_step(monitor, plan, cleanup=operation == "cleanup", watch=watch)
+                if operation == "cleanup":
+                    return jsonify(ok=True)
+                return report(monitor, plan, paths, watch)
         if operation == "cleanup" and server:
             server_step(monitor, plan, cleanup=True)
             return jsonify(ok=True)

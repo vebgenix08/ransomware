@@ -104,7 +104,7 @@
             <p class="muted">For a safe test, use a disposable folder and files you can change.</p>
             <ol class="small mb-0 ps-3">
                 <li>Open <strong>Monitor files</strong>. Choose a folder or start server monitoring.</li>
-                <li>Select <strong>Test activity</strong> on that card, choose <strong>Complete</strong> and start the test.</li>
+                <li>For a selected folder, choose a separate quarantine folder. Open <strong>Test activity</strong> and start <strong>Complete</strong>.</li>
                 <li>Review the results, download the CSV and select <strong>Clean up</strong> before stopping.</li>
             </ol>
         </section>
@@ -128,25 +128,39 @@
                     </div>
                     <p class="monitor-source-copy">Choose a folder on this computer. Keep this page open while it is being watched.</p>
                     <div class="monitor-source-actions">
-                        <button class="btn-brand" type="button" @click="chooseFolder" :disabled="folderBusy || folderWatching"><i class="me-2" :class="folderWatching ? 'bi bi-check2-circle' : 'bi bi-folder2-open'"></i><span x-text="folderWatching ? 'Folder selected' : 'Choose folder'"></span></button>
+                        <button class="btn-brand" type="button" @click="chooseFolder" :disabled="folderBusy || folderWatching"><i class="me-2" :class="folderWatching ? 'bi bi-check2-circle' : 'bi bi-folder2-open'"></i><span x-text="folderWatching ? 'Folder selected' : folderBusy ? 'Opening picker...' : 'Choose folder'"></span></button>
+                        {% if config.LOCAL_WINDOWS_PICKER %}
+                        <button class="btn-outline-custom" type="button" x-show="!folderWatching && typeof window.showDirectoryPicker === 'function'" :disabled="folderBusy" @click="chooseWindowsFolder()">Windows picker</button>
+                        {% endif %}
                         <button class="btn-outline-custom" type="button" @click="stopFolderWatch" :disabled="!folderWatching || folderBusy || testBusy || autoBusy || folderChecking"><i class="bi bi-stop-fill me-2"></i>Stop</button>
                     </div>
                     <div class="monitor-source-feedback">
                         <p class="small mb-0" :class="folderMessageType === 'error' ? 'text-danger' : 'muted'" x-text="folderMessage || 'Choose a folder to begin.'" role="status"></p>
-                        <p class="monitor-selection" x-show="folderName"><i class="bi bi-folder2 me-1" aria-hidden="true"></i><strong x-text="folderName"></strong><span class="muted"> · </span><span x-text="folderFileCount"></span><span class="muted"> files</span></p>
+                        <div class="monitor-path-block mt-2" x-show="folderWatching">
+                            <span class="monitor-field-label">Monitored folder · <span x-text="folderFileCount"></span> files</span>
+                            <code class="monitor-selection text-break" x-text="folderHandle?.location || folderName"></code>
+                        </div>
                     </div>
                     <div class="small mb-2" x-show="folderWatching">
-                        <div class="monitor-path-block"><span class="monitor-field-label">Quarantine destination</span><code class="text-break" x-text="(browserVaultParent || folderHandle)?.name + ' / ' + browserQuarantineDirectory"></code></div>
+                        <div class="monitor-path-block">
+                            <span class="monitor-field-label">Quarantine destination</span>
+                            <code class="text-break" x-text="vaultLabel()"></code>
+                        </div>
+                        <p class="muted mt-2 mb-1" x-show="!browserVaultParent">Monitoring is active. To quarantine files, choose a separate folder outside the monitored folder.</p>
                         <div class="monitor-source-actions my-2">
-                            <button type="button" class="btn-outline-custom" @click="chooseVault()" :disabled="testBusy || folderBusy || autoBusy || folderChecking">Choose destination</button>
-                            <button type="button" class="btn-outline-custom" x-show="browserVaultParent" @click="chooseVault(true)" :disabled="testBusy || folderBusy || autoBusy || folderChecking">Use default</button>
+                            <button type="button" class="btn-outline-custom" @click="chooseVault()" :disabled="testBusy || folderBusy || autoBusy || folderChecking" x-text="browserVaultParent ? 'Change quarantine folder' : 'Choose quarantine folder'">Choose quarantine folder</button>
+                            <button type="button" class="btn-outline-custom" x-show="browserVaultParent" @click="chooseVault(true)" :disabled="testBusy || folderBusy || autoBusy || folderChecking">Clear destination</button>
                             <button type="button" class="btn-outline-custom" @click="exercise.target='browser'; setActiveTab('test')" :disabled="testBusy">Test activity</button>
                         </div>
-                        <label><input type="checkbox" class="form-check-input me-1" :checked="browserAuto" @change="toggleBrowserAuto($event.target)" :disabled="testBusy || folderBusy || autoBusy"> Automatically quarantine eligible changes for this session</label>
-                        <p class="muted mt-1">Applies the saved exclusions and file limit to new alerts. Select the same destination again to load its history.</p>
+                        <div class="quarantine-heading mt-3">
+                            <label class="quarantine-toggle"><input type="checkbox" class="form-check-input mt-1" :checked="browserAuto" @change="toggleBrowserAuto($event.target)" :disabled="!browserVaultParent || testBusy || folderBusy || autoBusy || folderChecking"><strong>Auto quarantine for selected folder</strong></label>
+                            <span class="quarantine-state" :class="browserAuto && 'enabled'" x-text="browserAuto ? 'Enabled' : 'Off'"></span>
+                        </div>
+                        <p class="muted mt-1">Applies to new live alerts in this tab. Changing the destination or refreshing switches it off. Deleted files cannot be moved.</p>
+                        <p class="small mb-1" role="status" x-show="autoResult" x-text="autoResult"></p>
                     </div>
                     <div class="monitor-quarantine-list" x-show="folderQuarantineRecords.length">
-                        <strong class="small d-block mb-1">Selected folder quarantine history</strong>
+                        <strong class="small d-block mb-1" x-text="browserVaultParent ? 'Quarantine history' : 'Previous in-folder quarantine · restore only'"></strong>
                         <template x-for="item in folderQuarantineRecords" :key="item.id">
                             <div class="d-flex flex-wrap gap-2 align-items-start justify-content-between py-2">
                                 <div class="min-w-0"><span class="small d-block text-break" x-text="item.original_path"></span><span class="muted" style="font-size:.72rem" x-text="item.status === 'restored' ? 'Restored ' + formatDate(item.restored_at) : item.status === 'quarantined' ? 'Quarantined locally · ' + item.size_bytes + ' bytes · SHA-256 ' + item.sha256.slice(0, 16) + '…' : 'Needs review · file was not changed automatically'"></span></div>
@@ -155,7 +169,7 @@
                             </div>
                         </template>
                     </div>
-                    <details class="monitor-help small"><summary>Browser support and privacy</summary><p class="muted mt-2 mb-0">Chrome or Edge asks for read/write access. Files move to the chosen destination under <code>RansomShield Quarantine</code>; file contents are not uploaded. Keep this page open to monitor. Brave may disable the folder-access API.</p></details>
+                    <details class="monitor-help small"><summary>Browser support and privacy</summary><p class="muted mt-2 mb-0">Chrome or Edge asks for read/write access. Files move to the chosen destination under <code x-text="browserQuarantineDirectory"></code>; file contents are not uploaded. Keep this page open to monitor. When the browser picker is unavailable, the local Windows app opens its own folder dialog. For hosted dashboards, use Chrome or Edge.</p></details>
             </section>
             <section class="panel monitor-source-card" aria-labelledby="server-monitor-heading">
                     <div class="monitor-source-heading">
@@ -198,7 +212,7 @@
                 <div class="policy-save-row"><span class="small muted" x-show="status.running || status.settings_locked">Stop the server monitor before changing shared rules.</span><span class="small muted" x-show="!status.running && !status.settings_locked">Changes apply to live folder and endpoint monitoring.</span><button class="btn-brand" type="submit" :disabled="status.running || status.settings_locked || busy"><i class="bi bi-check2 me-1" aria-hidden="true"></i>Save monitoring settings</button></div>
                 <div class="quarantine-settings">
                     <div class="quarantine-heading">
-                        <label class="quarantine-toggle"><input type="checkbox" class="form-check-input mt-1" x-model="monitorPolicy.auto_quarantine" @change="policyDirty=true" :disabled="status.running || status.settings_locked || busy"><span><strong>Automatically quarantine eligible files</strong><span class="small muted d-block">When a server-folder alert triggers, eligible files move immediately. Deleted files cannot be moved.</span></span></label>
+                        <label class="quarantine-toggle"><input type="checkbox" class="form-check-input mt-1" x-model="monitorPolicy.auto_quarantine" @change="policyDirty=true" :disabled="status.running || status.settings_locked || busy"><span><strong>Auto quarantine for server folder</strong><span class="small muted d-block">When a server-folder alert triggers, eligible files move immediately. Deleted files cannot be moved.</span></span></label>
                         <span class="quarantine-state" :class="monitorPolicy.auto_quarantine ? 'enabled' : ''"><span class="state-dot"></span><span x-text="monitorPolicy.auto_quarantine ? 'Enabled' : 'Disabled'"></span></span>
                     </div>
                     <div class="row g-3 mt-1">
@@ -213,7 +227,7 @@
                     <p class="small muted mt-2 mb-0" x-show="monitorPolicy.auto_quarantine && !latestServerFolderAlert()">No recent server-folder alert is available to preview yet. Future affected paths will be listed on their alerts.</p>
                     <div class="quarantine-meta">
                         <p class="small muted mb-0"><span class="monitor-field-label">Restore location</span><code class="text-break" x-text="status.quarantine_location || 'Loading…'"></code></p>
-                        <p class="small muted mb-0"><span class="monitor-field-label">Current mode</span><strong x-text="status.quarantine_mode || 'Loading…'"></strong><span class="d-block">Selected-folder files still require a manual action.</span></p>
+                        <p class="small muted mb-0"><span class="monitor-field-label">Current mode</span><strong x-text="status.quarantine_mode || 'Loading…'"></strong><span class="d-block">For a selected folder, enable auto quarantine on its own card above.</span></p>
                     </div>
                     <p class="small text-warning mt-3 mb-0" x-show="status.quarantine_mode === 'dry-run'"><i class="bi bi-info-circle me-1" aria-hidden="true"></i>Dry-run records what would move but leaves files in place. Saving automatic quarantine switches to active moves.</p>
                     <p class="quarantine-warning small mt-3 mb-0"><i class="bi bi-exclamation-triangle me-1"></i>Automatic quarantine moves files immediately. Test with a safe folder and exclude important folders.</p>
@@ -392,10 +406,11 @@
                                                     <td class="text-break" x-text="file.path"></td>
                                                     <td>
                                                         <button class="btn-outline-custom btn-sm py-1 px-2" type="button" x-show="isServerFolderAlert(alert) && !isQuarantined(alert, file.path) && !(file.operations || []).includes('deleted')" @click="quarantineAlertFile(alert.id, file.path)" :disabled="busy">Quarantine file</button>
-                                                        <button class="btn-outline-custom btn-sm py-1 px-2" type="button" x-show="isBrowserFolderAlert(alert) && folderMatchesAlert(alert) && !isBrowserQuarantined(alert, file.path) && !(file.operations || []).includes('deleted')" @click="quarantineBrowserFile(alert, file.path)" :disabled="testBusy || autoBusy || folderBusy || !folderWatching">Quarantine in selected folder</button>
+                                                        <button class="btn-outline-custom btn-sm py-1 px-2" type="button" x-show="isBrowserFolderAlert(alert) && folderMatchesAlert(alert) && !isBrowserQuarantined(alert, file.path) && !(file.operations || []).includes('deleted')" @click="quarantineBrowserFile(alert, file.path)" :disabled="testBusy || autoBusy || folderBusy || !folderWatching || !browserVaultParent">Move to quarantine</button>
+                                                        <button class="btn-outline-custom btn-sm" type="button" x-show="isBrowserFolderAlert(alert) && folderMatchesAlert(alert) && !browserVaultParent && !(file.operations || []).includes('deleted')" @click="setActiveTab('monitor')">Set quarantine folder</button>
                                                         <button class="btn-outline-custom btn-sm py-1 px-2" type="button" x-show="isEndpointAlert(alert) && !isEndpointQuarantined(alert, file.path) && !(file.operations || []).includes('deleted')" @click="quarantineEndpointFile(alert, file.path)" :disabled="busy || endpointForAlert(alert)?.status !== 'online'" x-text="endpointForAlert(alert)?.status === 'online' ? 'Quarantine on device' : 'Device offline'"></button>
                                                         <span class="muted small" x-show="isQuarantined(alert, file.path)" x-text="quarantine.some(item => item.alert_id === alert.id && item.original_path === file.path && item.restored_at) ? 'Restored' : 'Quarantined'"></span>
-                                                        <span class="muted small" x-show="isBrowserQuarantined(alert, file.path)">Quarantined in selected folder</span>
+                                                        <span class="muted small" x-show="isBrowserQuarantined(alert, file.path)">Moved to the selected quarantine destination</span>
                                                         <span class="muted small" x-show="(isServerFolderAlert(alert) || isEndpointAlert(alert)) && (file.operations || []).includes('deleted')">Deleted files cannot be quarantined</span>
                                                         <span class="muted small" x-show="isBrowserFolderAlert(alert) && (file.operations || []).includes('deleted')">Deleted files cannot be quarantined</span>
                                                         <span class="muted small" x-show="isBrowserFolderAlert(alert) && !folderMatchesAlert(alert)">Choose and watch the same folder to quarantine its files.</span>
@@ -453,7 +468,7 @@
                 <div><small class="muted">QUARANTINE HISTORY</small><h2 class="h4 mt-1 mb-0">Previously contained files</h2></div>
                 <button class="theme-toggle" type="button" @click="loadQuarantine" :disabled="busy" aria-label="Refresh quarantine"><i class="bi bi-arrow-clockwise"></i></button>
             </div>
-            <p class="px-4 pt-3 muted small mb-0">Server-folder files move to the configured server quarantine. Selected-folder files move locally into <code>RansomShield Quarantine</code> in the chosen destination. Restore them under Monitor files. Dataset results never move files. Restore checks the file hash and original path before returning it.</p>
+            <p class="px-4 pt-3 muted small mb-0">Server-folder files move to the configured server quarantine. Selected-folder files move locally into the separate destination shown in Monitor files. Restore them under Monitor files. Dataset results never move files. Restore checks the file hash and original path before returning it.</p>
             <div class="px-4 pb-3" x-show="quarantine.length">
                 <template x-for="item in quarantine" :key="item.id">
                     <article class="feed-row">
@@ -488,7 +503,7 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="{{ url_for('static', filename='activity-tests.js') }}"></script>
+<script src="{{ url_for('static', filename='activity-tests.js', v='auto-3') }}"></script>
 <script>
     const monitorDashboardTabs = ['start', 'monitor', 'test', 'benchmark', 'alerts', 'account'];
 
@@ -521,6 +536,7 @@
             silrad: {ready: false, state: 'idle'},
             refreshTimer: null,
             folderHandle: null,
+            nativeWatch: false,
             folderTimer: null,
             folderChecking: false,
             folderWatching: false,
@@ -621,7 +637,7 @@
                 }
                 return files;
             },
-            async fetchJson(url, options = {}) {
+            async fetchJson(url, options = {}, retryExpired = true) {
                 const headers = {Accept: 'application/json', ...(options.headers || {})};
                 if ((options.method || 'GET') !== 'GET') headers['X-CSRFToken'] = this.csrfToken;
                 const response = await fetch(url, {...options, headers});
@@ -629,7 +645,19 @@
                     window.location.href = response.url;
                     throw new Error('Your session has expired.');
                 }
+                if (!response.headers.get('content-type')?.includes('application/json')) {
+                    throw new Error('The app did not return a valid response. Refresh the dashboard and sign in again.');
+                }
                 const data = await response.json();
+                // Only retry a request rejected by CSRF protection before the handler ran.
+                if (retryExpired && response.status === 400 && data.code === 'csrf_expired') {
+                    const session = await this.fetchJson('/api/dashboard-session', {cache:'no-store'}, false);
+                    if (!session.token || session.user !== {{ current_user.get_id() | tojson }}) {
+                        throw new Error('The signed-in account changed. Refresh the dashboard.');
+                    }
+                    this.csrfToken = session.token;
+                    return this.fetchJson(url, options, false);
+                }
                 if (!response.ok) throw new Error(data.message || 'The request could not be completed.');
                 return data;
             },
@@ -686,22 +714,49 @@
                 }
             },
             startMonitor() { return this.performAction('{{ url_for("api.start_monitor") }}'); },
+            windowsRequest(operation, values = {}) {
+                return this.fetchJson('/api/local-folder/' + operation, {
+                    method: 'POST', headers: {'Content-Type':'application/json'},
+                    body: JSON.stringify({watch:this.folderId, ...values})
+                });
+            },
+            async chooseWindowsFolder() {
+                this.folderBusy = true;
+                this.folderMessage = 'Select a folder in the Windows dialog. Check the taskbar if it is behind the browser.';
+                this.folderMessageType = 'info';
+                try {
+                    const chosen = await this.windowsRequest('choose');
+                    if (chosen.cancelled) {
+                        this.folderMessage = 'Selection cancelled. Choose a folder to start watching.';
+                        return;
+                    }
+                    this.nativeWatch = true;
+                    this.browserQuarantineDirectory = chosen.vault;
+                    this.folderId = chosen.watch;
+                    this.folderName = chosen.name;
+                    this.folderHandle = {name:chosen.name, location:chosen.location};
+                    this.folderSnapshot = new Map(Object.entries(chosen.files));
+                    this.folderFileCount = this.folderSnapshot.size;
+                    this.folderQuarantineRecords = chosen.records;
+                    this.folderWatching = true;
+                    this.folderMessage = 'Watching ' + chosen.name + ' through the local Windows app. Keep this page open.';
+                    this.resumeFolderPolling();
+                } catch (error) {
+                    this.folderMessage = error.message || 'Could not open the Windows picker.';
+                    this.folderMessageType = 'error';
+                } finally { this.folderBusy = false; }
+            },
             async chooseFolder() {
                 if (!window.isSecureContext) {
                     this.folderMessage = 'Folder selection requires a secure page: use localhost or HTTPS.';
                     this.folderMessageType = 'error';
                     return;
                 }
-                if (typeof window.showDirectoryPicker !== 'function') {
-                    this.folderMessage = navigator.brave
-                        ? 'Brave has disabled this folder-picker feature. Use Chrome/Edge, or enable Brave’s experimental File System Access API flag and relaunch.'
-                        : 'This browser does not support the folder picker needed for monitoring. Use a recent Chrome or Edge browser.';
-                    this.folderMessageType = 'error';
-                    return;
-                }
+                if (typeof window.showDirectoryPicker !== 'function') return this.chooseWindowsFolder();
                 this.folderBusy = true;
                 try {
                     const handle = await window.showDirectoryPicker({mode: 'readwrite'});
+                    if (['ransomshield quarantine','ransomshield windows quarantine'].includes(handle.name.toLowerCase())) throw new Error('Choose a monitored folder outside quarantine.');
                     const permission = await handle.queryPermission({mode: 'readwrite'});
                     if (permission !== 'granted' && await handle.requestPermission({mode: 'readwrite'}) !== 'granted') {
                         throw new Error('Read/write permission was not granted. Quarantine needs permission to move and restore files.');
@@ -716,7 +771,7 @@
                     this.folderWatching = true;
                     this.folderMessage = `Watching ${handle.name}. The first scan is a baseline; existing files are not reported as new.`;
                     this.folderMessageType = 'info';
-                    this.folderTimer = window.setInterval(() => this.checkFolder(), 5000);
+                    this.resumeFolderPolling();
                 } catch (error) {
                     this.stopFolderWatch();
                     if (error.name !== 'AbortError') {
@@ -728,12 +783,15 @@
                 }
             },
             stopFolderWatch() {
+                if (this.nativeWatch) this.windowsRequest('stop').catch(() => {});
+                this.nativeWatch = false;
+                this.browserQuarantineDirectory = 'RansomShield Quarantine';
                 if (this.folderTimer) window.clearInterval(this.folderTimer);
                 this.folderTimer = null;
                 this.folderWatching = false;
                 this.releaseBrowserSamples();
                 this.browserVaultParent = null;
-                this.browserAuto = false;
+                this.resetBrowserAuto();
                 this.folderHandle = null;
                 this.folderName = '';
                 this.folderMessage = '';
@@ -748,7 +806,7 @@
                 const walk = async (directory, prefix = '') => {
                     for await (const entry of directory.values()) {
                         if (files.size >= 5000) break;
-                        if (!prefix && entry.kind === 'directory' && entry.name === this.browserQuarantineDirectory) continue;
+                        if (!prefix && entry.kind === 'directory' && ['ransomshield quarantine','ransomshield windows quarantine'].includes(entry.name.toLowerCase())) continue;
                         const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
                         if (entry.kind === 'directory') {
                             await walk(entry, relative);
@@ -766,11 +824,18 @@
                 if (!this.folderWatching || !this.folderHandle || this.folderChecking || (this.folderBusy && !force)) return;
                 if (this.autoBusy) return;
                 this.folderChecking = true;
-                let triggered, changes;
+                const triggered = [];
+                let changes;
                 try {
-                    const permission = await this.folderHandle.queryPermission({mode: 'readwrite'});
-                    if (permission !== 'granted') throw new Error('Folder permission expired. Choose the folder again.');
-                    const current = await this.scanFolder(this.folderHandle);
+                    let current;
+                    if (this.nativeWatch) {
+                        const result = await this.windowsRequest('scan');
+                        current = new Map(Object.entries(result.files));
+                    } else {
+                        const permission = await this.folderHandle.queryPermission({mode: 'readwrite'});
+                        if (permission !== 'granted') throw new Error('Folder permission expired. Choose the folder again.');
+                        current = await this.scanFolder(this.folderHandle);
+                    }
                     changes = folderChanges(this.folderSnapshot, current).filter(change => !this.samplePath(change.path));
                     for (let offset = 0; offset < changes.length; offset += 100) {
                         const events = changes.slice(offset, offset + 100).filter(change => change.path.length <= 400)
@@ -781,10 +846,11 @@
                             headers: {'Content-Type': 'application/json'},
                             body: JSON.stringify({folder_id: this.folderId, folder_name: this.folderName, events})
                         });
-                        if (observed.alert) triggered = observed.alert;
+                        if (observed.alert) triggered.push(observed.alert);
                     }
                     this.folderSnapshot = current;
                     this.folderFileCount = current.size;
+                    if (this.browserAuto) this.trackAutoChanges(changes, current);
                     if (changes.length) await this.refreshAll(false);
                 } catch (error) {
                     this.stopFolderWatch();
@@ -793,7 +859,9 @@
                 } finally {
                     this.folderChecking = false;
                 }
-                if (triggered && !this.folderBusy) await this.autoMove(triggered,changes);
+                if (!this.folderBusy) {
+                    for (const alert of triggered) await this.autoMove(alert);
+                }
             },
             async loadBrowserQuarantineRecords(root) {
                 this.folderQuarantineRecords = [];
@@ -857,13 +925,36 @@
                 while (this.folderChecking) await new Promise(resolve => window.setTimeout(resolve, 50));
             },
             resumeFolderPolling() {
-                if (this.folderWatching && !this.folderTimer) this.folderTimer = window.setInterval(() => this.checkFolder(), 5000);
+                if (this.folderWatching && !this.folderTimer) {
+                    const interval = Math.min(5000, (this.status.policy?.window_seconds || 30) * 500);
+                    this.folderTimer = window.setInterval(() => this.checkFolder(), interval);
+                }
             },
             async quarantineBrowserFile(alert, relativePath, automatic = false) {
                 if (!this.folderWatching || !this.folderHandle || !this.folderMatchesAlert(alert)) return this.showFeedback('Choose and watch the same folder that created this alert, then try again.', 'error');
+                if (!this.browserVaultParent) return this.showFeedback('Choose a separate quarantine folder in Monitor files first.', 'error');
                 if (!relativePath || relativePath.length > 400 || relativePath.split('/').some(part => !part || part === '.' || part === '..')) return this.showFeedback('The file path is not safe to move.', 'error');
+                if (this.nativeWatch) {
+                    if (!automatic && !window.confirm('Move ' + relativePath + ' to ' + this.vaultLabel() + '?')) return;
+                    this.folderBusy = true;
+                    try {
+                        await this.pauseFolderPolling();
+                        const result = await this.windowsRequest('quarantine',{alert:alert.id, path:relativePath});
+                        this.folderQuarantineRecords.push(result.item);
+                        this.folderSnapshot.delete(relativePath);
+                        this.folderFileCount = this.folderSnapshot.size;
+                        this.folderMessage = 'Moved ' + relativePath + ' into quarantine.';
+                        this.folderMessageType = 'info';
+                        return result.item;
+                    } catch (error) {
+                        this.folderMessage = error.message;
+                        this.folderMessageType = 'error';
+                        this.showFeedback(error.message,'error');
+                    } finally { this.folderBusy = false; this.resumeFolderPolling(); }
+                    return;
+                }
                 const quarantineId = crypto.randomUUID();
-                const destination = `${(this.browserVaultParent || this.folderHandle).name}\\${this.browserQuarantineDirectory}\\${quarantineId}\\payload`;
+                const destination = `${this.browserVaultParent.name}\\${this.browserQuarantineDirectory}\\${quarantineId}\\payload`;
                 if (!automatic && !window.confirm(`Review selected-folder quarantine.\n\nSource:\n${this.folderName}\\${relativePath.replaceAll('/', '\\')}\n\nDestination:\n${destination}\n\nThe file will be moved on this computer. Its contents will not be uploaded. Continue?`)) return;
                 this.folderBusy = true;
                 try {
@@ -883,7 +974,7 @@
                         if (!sample || relativePath !== sample.folder + '/sample-0.txt') throw new Error('Invalid quarantine sample.');
                         await verifySample(sourceHandle, sampleInfo(sample, 0).text + 'edited\n');
                     }
-                    const quarantineRoot = await (this.browserVaultParent || this.folderHandle).getDirectoryHandle(this.browserQuarantineDirectory, {create: true});
+                    const quarantineRoot = await this.browserVaultParent.getDirectoryHandle(this.browserQuarantineDirectory, {create: true});
                     let manifestHandle;
                     try { manifestHandle = await quarantineRoot.getFileHandle('manifest.json'); }
                     catch (error) {
@@ -944,6 +1035,25 @@
             },
             async restoreBrowserFile(item, alternate = false, automatic = false) {
                 if (!this.folderHandle) return this.showFeedback('Choose the same folder again before restoring this file.', 'error');
+                if (this.nativeWatch) {
+                    if (!window.confirm('Restore ' + item.original_path + (alternate ? ' to a folder you choose?' : ' to the original location?'))) return;
+                    this.folderBusy = true;
+                    try {
+                        await this.pauseFolderPolling();
+                        const result = await this.windowsRequest('restore',{id:item.id, alternate});
+                        if (result.cancelled) return;
+                        Object.assign(item,result.item);
+                        if (!alternate) this.folderSnapshot.set(item.original_path,result.files[item.original_path]);
+                        this.folderFileCount = this.folderSnapshot.size;
+                        this.folderMessage = 'Restored ' + item.original_path + '.';
+                        this.folderMessageType = 'info';
+                        return true;
+                    } catch (error) {
+                        this.folderMessage = error.message;
+                        this.folderMessageType = 'error';
+                    } finally { this.folderBusy = false; this.resumeFolderPolling(); }
+                    return;
+                }
                 let root = this.folderHandle;
                 if (alternate) {
                     try {
@@ -1026,6 +1136,11 @@
                 if (result?.ok) {
                     this.policyDirty = false;
                     this.monitorPolicy = {...result.policy};
+                    if (this.folderWatching && this.folderTimer) {
+                        window.clearInterval(this.folderTimer);
+                        this.folderTimer = null;
+                        this.resumeFolderPolling();
+                    }
                     this.quarantineExcludedExtensionsText = result.policy.auto_quarantine_excluded_extensions.join(', ');
                     this.quarantineExcludedPathsText = result.policy.auto_quarantine_excluded_paths.join(', ');
                 }

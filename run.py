@@ -23,6 +23,7 @@ if __name__ == "__main__":
     debug = setting("FLASK_DEBUG", "false").lower() == "true"
     host = "127.0.0.1" if debug else setting("APP_HOST", "127.0.0.1")
     port = 5000 if debug else int(setting("PORT", "5000"))
+    app.config["LOCAL_WINDOWS_PICKER"] = os.name == "nt" and host in {"127.0.0.1", "localhost", "::1"}
     display_host = "127.0.0.1" if host in {"0.0.0.0", "::"} else host
     print(f"RansomShield is starting at http://{display_host}:{port}", flush=True)
     if debug:

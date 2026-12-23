@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 from pathlib import Path
 from flask import Blueprint, current_app, jsonify, request, Response, abort, send_file
 from flask_login import login_required, current_user
+from flask_wtf.csrf import generate_csrf
 from sqlalchemy import or_
 from werkzeug.datastructures import FileStorage
 
@@ -320,24 +321,39 @@ def evaluate_browser_folder_window(folder_id: str, folder_name: str, user_id: in
     window_seconds = policy["window_seconds"]
     cutoff = now - timedelta(seconds=window_seconds)
     prefix = f"Browser folder {folder_id} ({folder_name}): "
+    # A notification cooldown must not prevent a second independent burst from
+    # reaching the selected-folder quarantine controls. Use fresh evidence only.
+    recent = Alert.query.filter_by(user_id=user_id, model_version="browser-folder-burst-v1").filter(
+        Alert.created_at >= now - timedelta(seconds=max(60, window_seconds))
+    ).order_by(Alert.id.desc()).all()
+    previous = next((alert for alert in recent if any(
+        row.get("signal") == "selected_folder_id" and row.get("value") == folder_id
+        for row in alert.rule_trace or [])), None)
+    # Multiple requests can share a Windows clock tick. Compare persisted event IDs.
+    after_id = next((row["value"] for row in previous.rule_trace
+                     if row.get("signal") == "last_browser_event_id"), 0) if previous else 0
+    notify = not any(
+        alert.created_at.replace(tzinfo=timezone.utc) >= now - timedelta(seconds=60)
+        and {"signal": "notification_suppressed", "value": True} not in (alert.rule_trace or [])
+        for alert in recent
+    )
     events = MonitoringEvent.query.filter(
         MonitoringEvent.source == "browser",
         MonitoringEvent.user_id == user_id,
         MonitoringEvent.created_at >= cutoff,
+        MonitoringEvent.id > after_id,
     ).all()
     paths = {"created": set(), "modified": set(), "deleted": set()}
     for event in events:
         if not event.details.startswith(prefix):
             continue
+        after_id = max(after_id, event.id)
         operation = event.event_type.removeprefix("file_")
         if operation in paths:
             activity = event.file_activity or [{}]
             paths[operation].add(activity[0].get("path") or event.details.removeprefix(f"{prefix}{operation} "))
     evaluation = evaluate_burst(paths, policy)
     if not evaluation["triggered"]:
-        return False
-    if Alert.query.filter_by(user_id=user_id, model_version="browser-folder-burst-v1").filter(
-            Alert.created_at >= now - timedelta(seconds=60)).first():
         return False
     created, modified, deleted = (paths[key] for key in ("created", "modified", "deleted"))
     return current_app.extensions["monitoring_service"]._persist_alert(
@@ -347,7 +363,7 @@ def evaluate_browser_folder_window(folder_id: str, folder_name: str, user_id: in
          "It does not identify the cause of the activity. "
          "Review the affected files before taking action."),
         "high" if evaluation["severe"] else "medium", max(evaluation["score"], 60), created | modified | deleted,
-        model_version="browser-folder-burst-v1", owner_id=user_id,
+        model_version="browser-folder-burst-v1", owner_id=user_id, notify=notify,
         file_activity=[
             {"path": path, "operations": [operation for operation, paths_for_operation in paths.items()
                                            if path in paths_for_operation]}
@@ -355,6 +371,8 @@ def evaluate_browser_folder_window(folder_id: str, folder_name: str, user_id: in
         ],
         extra_rule_trace=[{"signal": "selected_folder_id", "value": folder_id},
                           {"signal": "selected_folder_name", "value": folder_name},
+                          {"signal": "notification_suppressed", "value": not notify},
+                          {"signal": "last_browser_event_id", "value": after_id},
                           {"signal": "rule_evaluation", "value": evaluation}],
     )
 
@@ -489,6 +507,14 @@ def prepare_silrad():
 
 def get_monitor():
     return current_app.extensions["monitoring_service"]
+
+
+@api.get("/dashboard-session")
+@login_required
+def dashboard_session():
+    response = jsonify(user=current_user.get_id(), token=generate_csrf())
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @api.get("/monitor/status")

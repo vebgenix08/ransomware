@@ -26,9 +26,11 @@ The terminal prints the local URL and port when the server starts (normally <htt
 
 ## Test a folder without a script
 
-1. Open **Monitor files**. Choose a disposable folder in Chrome or Edge, or press **Start monitoring** on the server card. Use a different folder for each source.
-2. Select **Test activity** on that card. Choose **Complete**, then **Start test**.
+1. Open **Monitor files**. Click **Choose folder** and select a disposable folder, or press **Start monitoring** on the server card. In Brave on the same Windows PC as the app, use the Windows dialog to browse or paste the full folder path and click **Select folder**. Use a different folder for each source.
+2. For a selected folder, click **Choose quarantine folder** and select a separate directory outside the watched folder. Select **Test activity** on that card. Choose **Complete**, then **Start test**.
 3. Check the results, download the CSV and click **Clean up** before closing the page.
+
+For the Windows agent on this PC, see [local agent setup](docs/WINDOWS_ENDPOINT_AGENT.md#run-on-the-same-windows-pc). The **Test activity** form targets selected and server folders only.
 
 See [the user guide](docs/USER_GUIDE.md#test-activity) for the individual actions, email behavior and quarantine settings.
 
